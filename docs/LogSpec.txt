@@ -1,0 +1,320 @@
+# LandingReport log field dictionary (v1.6)
+#
+# One field per line in Output/LandingReport.txt: name, unit, meaning,
+# and how to read an empty value. Keep this file in sync with the script.
+#
+
+================================================================================
+一、输出文件与写盘时机
+================================================================================
+
+v1.5 起插件只写一份日志：
+
+  1) Output/LandingReport.txt      主日志，人读；一次着陆一个 "# ==== LandingReport vX
+                                   record begin ====" ... "# ==== record end ====" 块。
+                                   这条着陆里的弹跳 / 擦尾 / 翼尖 / 结构触地，会以
+                                   "# ==== Event vX begin ====" ... "end ====" 子块紧跟
+                                   在主记录后面写入。整份文件自包含，不需要别的文件。
+
+  Output 目录写不进去时，自动回退到脚本目录（...\FlyWithLua\Scripts\）。
+
+  2) Output/LandingReport.csv 与 LandingReport_events.csv：
+     v1.5 默认**不再生成**（cfg.save_csv = false）。这两个文件是机器分析用的，
+     需要时把脚本顶部 cfg.save_csv 改成 true 即可恢复（列序与 TXT 键序一致，
+     共 52 列；事件表 22 列）。已有旧 CSV 可以放心删掉，插件不会再碰它们，
+     也不会再改名归档。
+
+写盘时机（两种情况都会写，且每条只写一次）：
+  - 弹窗 55 s（模拟时间）倒计时结束自动写；
+  - 提前点右上角 x 关闭、或 KEEP 之后关闭，写；
+  - 点 [不保存/DISCARD] 的这条不写（cancelled，日志里不会出现）；
+  - 退出 X-Plane 时若有未落盘的报告，补写；
+  - 若上一条还没写完就又落地，先把上一条落盘再弹新的。
+
+旧日志（不属于本插件，可以留也可以删，插件不读它们）：
+  - Output/xgs_landing.log                  XGS 插件的日志
+  - Output/XTouchDownRecorderLog.txt        X-TouchDown Recorder 插件的日志
+  - Output/LandingReport_legacy_*.csv       本插件 v1.2~v1.4 换列时自动归档的 CSV
+
+================================================================================
+二、通用约定
+================================================================================
+
+- 编码：UTF-8；TXT 是严格 key=value，一行一个字段，不缩进、不加引号、不加逗号。
+- 时间戳：timestamp_iso 取系统本地时间（带时区，如 +08:00）；sim_local_time /
+  sim_zulu_time 取 X-Plane 内模拟时间（HH:MM:SS），跨时区/改时间不影响。
+- 空值：字段等号后为空字符串（"airport_icao="），表示"没有这个数据"，
+  不等于 0。典型原因：落点不在索引里的任何跑道附近（机场/跑道/偏移/TDZ/剩余 全空）。
+- 小数位：见每条字段后面的 (n) 标注；空值不补零。
+- 单位：一律公制长度（m / km）、英制高度（ft）、节（kt）、英尺/分（fpm）、
+  度（deg/°）、秒（s）、吨（t）、g（重力倍数）。字段名带单位后缀。
+- 符号约定：
+  - offset_m：正 = 中线**左**侧，负 = 右侧（offset_side 已直接给 LEFT/RIGHT/CENTER）；
+  - crosswind_kt：正 = 左**侧**来风（风从左边吹来，飞机被推向右）；
+  - headwind_kt：正 = 顶风，负 = 顺风；
+  - sink_rate_*：负数 = 下降（正常接地都是负数）；
+  - pitch_deg / roll_deg：正 = 抬头 / 右滚。
+- 关联：主记录与事件块用 timestamp_iso 关联；事件里的 landing_timestamp_iso 指
+  它归属的那条主记录。一次着陆多个事件时 event_index 从 1 递增。
+
+================================================================================
+三、主记录字段（62 条，按 TXT 里的顺序）
+================================================================================
+
+--- 时间与地点 ---
+timestamp_iso            写盘时刻，本地时间 ISO 8601（含时区）
+sim_local_time           接地时的模拟本地时间 HH:MM:SS
+sim_zulu_time            接地时的模拟 UTC 时间 HH:MM:SS
+
+airport_icao             匹配到的机场 ICAO；空 = 落点附近没有索引内的跑道
+runway_id                跑道编号，如 06 / 35R；空 = 未匹配
+runway_heading_deg       跑道磁方位（0-360，取匹配方向那一端）
+runway_length_m          跑道长度（米，来自 apt.dat 1200 行）
+runway_width_m           跑道宽度（米）
+runway_surface           道面代码转文字：ASPH / CONC / TURF / DIRT / GRVL / WATER /
+                         SNOW；未映射的写 "SURF <代码>"（如 SURF 27 表示沥青）
+on_runway                是否落在铺筑面内：YES / NO / UNKNOWN（未匹配跑道）
+offset_m                 接地点距跑道中线的横向偏移（米，带符号：正=左，负=右）
+offset_side              LEFT / RIGHT / CENTER（|offset|<0.5 m 记 CENTER）
+touchdown_zone_m         接地点距该跑道入口（threshold）的纵向距离（米）
+remaining_m              接地点到跑道另一端的剩余长度（米）
+nearest_airport          未匹配跑道时，索引里最近的机场 ICAO（11 km 内有才给）
+nearest_airport_dist_km  到上述机场参考点的距离（km，1 位小数）
+
+--- 接地瞬间的飞参数 ---
+sink_rate_fpm            接地下降率，**主值**：接地前 0.55 s 的对地高度线性回归斜率
+                         换算成 fpm（比单帧 VVI 抗噪、无滤波滞后）
+sink_rate_50ft_fpm       穿过 50 ft（15 m）AGL 那一帧的瞬时下降率（local_vy，fpm）；找不到则空
+sink_rate_max_10s_fpm    接地前 10 s 内最负的瞬时下降率（fpm，拉平前的下沉峰值）
+g_touchdown              接地那一帧的法向过载
+g_peak                   接地后 1.2 s 内的过载峰值（捕捉真正的峰）
+pitch_deg                接地前 0.12 s 的俯仰均值（度）
+roll_deg                 接地前 0.12 s 的滚转均值（度）
+pitch_rate_dps           接地帧的俯仰角速度（度/秒，负=低头）
+heading_deg              接地帧的航向（度）
+gs_kt                    接地帧地速（kt）
+ias_kt                   接地帧指示空速（kt）
+tas_kt                   接地帧真空速（kt）
+wind_dir_deg             接地时风向（度，气象来向）
+wind_speed_kt            接地时风速（kt）
+crosswind_kt             侧风分量（kt，正=左侧来风；未匹配跑道则为空，因为要跑道方位）
+headwind_kt              顶风分量（kt，正=顶风，负=顺风；未匹配跑道则为空）
+lat_deg                  接地点纬度（度，6 位小数）
+lon_deg                  接地点经度（度，6 位小数）
+elevation_ft             接地点标高（ft）
+weight_t                 接地时总重（吨）
+fuel_t                   接地时总燃油（吨）
+
+--- 弹跳与擦碰汇总 ---
+bounce_count             本次着陆内的弹跳次数（首次接地之后的再次接地，判据见第五节）
+bounce_max_vs_fpm        所有弹跳里最重那次的下降率（fpm，正数表示下沉幅度）
+bounce_max_g             所有弹跳里最重那次的过载
+strike_count             本次着陆记录到的结构擦碰次数（擦尾/翼尖/结构）
+strike_types             擦碰类型，多个用 | 分隔：TAIL_STRIKE / WINGTIP_STRIKE /
+                         STRUCTURAL_CONTACT
+
+--- 采样与分类 ---
+contact_phase            这条报告是怎么来的：LANDING = 正常落地（v1.5 只有这一种）；
+                         旧日志里可能出现 TAKEOFF_CONTACT，那是 v1.3 的起飞阶段判定
+                         遗留，v1.4 起不再产生
+aircraft_class           机型档位：heavy / narrow / regional / bizjet / ga（决定评分阈值）
+nosegear_delay_s         主轮接地到前轮接地的延时（秒）；后三点机是尾轮；
+                         机模不提供 gear/on_ground 时为空
+sample_hz                实测采样率（Hz），由平均帧间隔换算
+sample_interval_ms       实测平均帧间隔（ms）
+aircraft_icao            机模 ICAO（PLANE_ICAO，如 B738 / C172）
+aircraft_tail            机模尾号（PLANE_TAILNUMBER）
+plugin_version           写这条记录的插件版本（v1.6 = "1.6"）
+
+--- 评分（v1.5：1 位小数 + 扣分明细）---
+score                    总分，0.0~100.0，1 位小数；100 - 各扣分之和（见第六节）
+score_pen_sink           下降率扣分
+score_pen_g              过载扣分
+score_pen_offset         横向偏移扣分（无跑道数据时按 0.45×权重扣）
+score_pen_tdz            接地区域扣分（接地太远/太近）
+score_pen_pitch          俯仰扣分
+score_pen_roll           滚转扣分
+score_pen_bounce         弹跳扣分（每次 -7，最多 -24）
+score_pen_strike         擦碰扣分（每次 -26，最多 -45）
+score_pen_rwy            跑出跑道扣分（on_runway=NO 时 -10）
+score_pen_total          以上全部扣分之和（= 100 - score）
+grade                    评级文字：SMOOTH LANDING / GOOD LANDING / ACCEPTABLE /
+                         FIRM LANDING / HARD LANDING / SEVERE / CHECK ACFT
+
+（字段总数 62；CSV 关闭，所以 CSV 列序 = 上面除 9 个 score_pen_* 与
+  score_pen_total 之外的 52 列 + score 的旧口径。需要 CSV 时打开 cfg.save_csv。）
+
+================================================================================
+四、事件块字段（22 条）
+================================================================================
+
+event_type               BOUNCE（弹跳）/ TAIL_STRIKE（擦尾）/ WINGTIP_STRIKE（翼尖擦地）
+                         / STRUCTURAL_CONTACT（机身/结构擦碰）。旧日志可能还有
+                         TAKEOFF_CONTACT（v1.3 遗留）
+event_index              同一类事件在本次着陆里的序号（从 1 起）
+phase                    LANDING = 有对应主记录；NO_REPORT = 没有主记录（如滑行中
+                         独立触地）
+t_from_touchdown_s       相对本次首次接地的秒数（弹跳=再次接地时刻，擦碰=接触时刻）
+vs_fpm                   该次接地的下降率（弹跳同主记录口径：local_vy 接地前 0.08 s 均值，符号为负）
+g                        该次接地的过载
+offset_m                 该次接地距中线的横向偏移（米；无跑道则空）
+touchdown_zone_m         该次接地距入口的纵向距离（米；无跑道则空）
+agl_peak_m               弹跳期间的最大离地高度（米），用于区分弹跳与复飞
+air_time_s               弹跳的空中时间（秒）
+gs_kt                    该次接地的地速（kt）
+pitch_deg                该次接地的俯仰（度）
+roll_deg                 该次接地的滚转（度）
+lat_deg / lon_deg        该次接地的位置（度，6 位小数）
+contact_force_n          擦碰接触点的法向力（N，仅擦碰事件）
+contact_speed_ms         擦碰接触点的相对速度（m/s，仅擦碰事件）
+contact_x_m              接触点机体坐标：横向（m，右正）
+contact_y_m              接触点机体坐标：垂向（m，上正）
+contact_z_m              接触点机体坐标：纵向（m，前正）
+
+================================================================================
+五、弹跳与擦碰的判据（v1.6）
+================================================================================
+
+弹跳（五条同时满足才计数）：
+  1) 首次接地后 35 s 内（cfg.bounce_window）——这么短时间不可能发生第二次着陆；
+  2) 空中时间 ≤ 10.0 s（cfg.bounce_airtime）；
+  3) 离地峰值 ≤ 8.0 m（cfg.bounce_agl）；
+  4) 离地峰值 ≥ 0.35 m（cfg.bounce_agl_min），低于此值当作减震支柱伸缩/轮子抖动；
+  5) 空中时间 ≥ 0.30 s（cfg.bounce_airmin），更短不计数。
+任何一条不满足 = 新的一次落地（复飞后再落也算新落地，会出新的主记录）。
+
+新报告（防滑行抖动）：
+  onground_any 上升沿 + 本次离地 ≥ 0.4 s（cfg.touch_min_airtime）。
+  v1.4 起不再看油门/刹车/自动刹车位/加速度——那些构型条件在带油门落地、
+  C172 慢速接地、长时间大油门巡航后落地时都会误杀正常落地（ZSPD 那次漏报
+  就是这么来的）。
+
+擦碰（misc contact）：
+  上升沿 + 接触力 > 100 N + 相对速度 > 0.8 m/s + 非水面 + 同类冷却 2 s；
+  再用起落架几何过滤（acf_gear_xnodef 的最大 |x| = gear_xlim）：
+  - |x| ≤ 1.6 m 且 pitch > 6.5°      → TAIL_STRIKE（擦尾）
+  - |x| > gear_xlim + 1.6 m 且 |roll| ≥ 2° → WINGTIP_STRIKE（翼尖）
+  - 同带内但 |roll| < 2° 且起落架不在接地 → STRUCTURAL_CONTACT（结构/机身）
+  - 其余（典型是 Zibo 类机模主轮附近的 misc 点噪声，x≈±5.0、y≈-2.5、z≈-4.3）丢弃。
+  冷却只在实际分类成功后才消耗，避免一个噪声点把真擦碰的冷却时间占掉。
+
+================================================================================
+六、评分规则（v1.6）
+================================================================================
+
+结构：score = 100 - Σ扣分，保留 1 位小数；上限 100.0，下限 0.0。
+每项扣分 = 权重 × clamp((实测 - ideal) / (hard - ideal), 0, 1.8) ^ 指数。
+
+权重：下降率 30、过载 24、横向偏移 12、接地区域 12、俯仰 10、滚转 6。
+
+机型阈值（ideal = 不扣分起点，hard = 扣满该项的位置）：
+
+  说明：ideal 按真实接地水平取——737/A320 正常接地 130–250 fpm、1.15–1.35 G，
+  所以 narrow 的 sink ideal 是 120 fpm、G ideal 1.10；50 ft 处的下降率（拉平前，
+  737 通常仍在 700–800 fpm）只写进 sink_rate_50ft_fpm 供对比，不参与评分。
+
+  档位      sink ideal / hard (fpm)   G ideal / hard      offset good/bad (m)
+  heavy     130 / 700                 1.12 / 1.85          1.5 / 15
+  narrow    120 / 620                 1.10 / 1.72          1.5 / 15
+  regional  115 / 650                 1.08 / 1.80          2.0 / 18
+  bizjet    95 / 580                  1.06 / 1.65          1.5 / 14
+  ga        150 / 800                 1.15 / 2.10          3.0 / 25
+
+  档位      TDZ lo / hi / bad (m)      pitch lo / hi (°)    roll good / bad (°)
+  heavy     250 / 450 / 1300          1.5 / 6.5            1.0 / 6.0
+  narrow    200 / 420 / 1200          1.5 / 7.0            1.0 / 6.0
+  regional  180 / 400 / 1200          2.0 / 8.0            1.5 / 8.0
+  bizjet    150 / 350 / 1000          2.0 / 8.0            1.5 / 7.0
+  ga        150 / 500 / 1400          1.0 / 9.0            2.0 / 10.0
+
+指数：下降率、过载、偏移、滚转用 ^0.90（越靠近 ideal 扣得越明显，避免"差一点
+就满分"）；俯仰用线性并把偏差除以 3°（低头侧）/5°（抬头侧）。
+
+事件与状态扣分：弹跳 -7/次（最多 -24）；擦碰 -26/次（最多 -45）；
+on_runway=NO -10；无跑道数据时偏移按 12×0.45=5.4 扣。
+
+等级：≥96.0 SMOOTH LANDING / ≥86.0 GOOD LANDING / ≥74.0 ACCEPTABLE /
+     ≥62.0 FIRM LANDING / ≥46.0 HARD LANDING / 其余 SEVERE / CHECK ACFT。
+
+参考分（B738 / narrow）：
+  -60 fpm、1.05 G、压中线、TDZ 300 m  → ≈100.0（SMOOTH）
+  -114 fpm、1.31 G、压中线、TDZ 300 m → ≈86  （GOOD 下沿）
+  -114 fpm、1.31 G、压中线、TDZ 780 m → ≈80.6（ACCEPTABLE，接了 5.5 分接地区域）
+  同一次在旧版 v1.2 会给 99，v1.5 明显收紧。
+
+================================================================================
+七、版本演进
+================================================================================
+
+v1.1  TXT 44 字段；弹窗右下角；无弹跳/擦碰。
+v1.2  加入弹跳逐次记录、擦尾/翼尖/结构触地、评分机型分档（50 列）。
+v1.3  起落架几何过滤（修 Zibo 类 misc 噪声误报）、前轮延时用 gear/on_ground、
+      跑道外补 nearest_airport / nearest_airport_dist_km（52 列）。
+v1.4  删除整套"起飞阶段判定"（油门/刹车/自动刹车 RTO/加速），只要离地 ≥0.4 s
+      再接地就出报告；TAKEOFF_CONTACT 不再产生；跑道示意图加米制刻度、TDZ
+      底色、尺寸标注。新增 LandingReport_LogSpec.txt。
+v1.5  默认只写 LandingReport.txt（CSV 关闭，可按 cfg.save_csv 打开）；评分改为
+      "ideal→hard"线性扣分（更严）+ 1 位小数 + 9 个扣分明细写进日志；
+      UI 纯英文（汉字点阵/mtext 分支已删除，标签 0.6 px 错位双画做伪粗体）；面板 520×404；启动即加载跑道索引（修复短航线不爬升到 150 m 导致 ZSPD 无跑道数据的问题）；跑道示意图在入口侧画「三条杠 + 大白块」两组标志（中线上下镜像，三条杠在前、大白块在后），并在下方标出「AIM 300 m 距 +480 m」（正=已越过瞄准点，负=未到）；接地点用菱形+竖线标出。
+v1.6  接地参数改 FOQA 口径：sink_rate_fpm 取 local_vy（真实垂直速度，非气压 VSI）在接地前 0.08 s 的均值；
+      touch_g_peak 取 gforce_normal 经 0.09 s 一阶低通后的峰值，跟踪窗口 [t_td, t_td+1.2 s]，
+      ｜local_vy｜<0.12 m/s 视为 dataref 不可用并回退到高度回归，避免落地读数被气压 VSI 的阻尼和单帧尖峰带偏。
+      评分在峰值 G 跟踪窗结束后（t_td+1.2 s）重算一次，修正"初次打分只看到接地前两帧、过载少扣"的问题；
+      sink_rate_50ft_fpm 改为穿过 15 m AGL 那一帧的瞬时 local_vy（原实现 9 s 回看窗对 C172 慢速下降不够长，会输出空）。
+
+================================================================================
+八、典型记录（v1.5 示例；字段结构 v1.6 未变，数值口径见第七节）
+================================================================================
+
+# ==== LandingReport v1.5 record begin ====
+timestamp_iso=2026-11-24T01:40:05+08:00
+sim_local_time=12:01:11
+sim_zulu_time=04:01:11
+airport_icao=ZSPD
+runway_id=35R
+runway_heading_deg=350
+runway_length_m=4009
+runway_width_m=60
+runway_surface=ASPH
+on_runway=YES
+offset_m=0.0
+offset_side=CENTER
+touchdown_zone_m=780
+remaining_m=3229
+nearest_airport=
+nearest_airport_dist_km=
+sink_rate_fpm=-114
+...
+score=80.6
+score_pen_sink=3.7
+score_pen_g=10.2
+score_pen_offset=0.0
+score_pen_tdz=5.5
+score_pen_pitch=0.0
+score_pen_roll=0.0
+score_pen_bounce=0.0
+score_pen_strike=0.0
+score_pen_rwy=0.0
+score_pen_total=19.4
+grade=ACCEPTABLE
+...
+# ==== record end ====
+
+# ==== Event v1.5 begin ====
+timestamp_iso=2026-11-24T01:40:10+08:00
+landing_timestamp_iso=2026-11-24T01:40:05+08:00
+event_type=BOUNCE
+event_index=1
+phase=LANDING
+t_from_touchdown_s=5.4
+vs_fpm=-630
+g=1.67
+agl_peak_m=1.2
+air_time_s=1.6
+...
+# ==== event end ====
+
+
+
+
+

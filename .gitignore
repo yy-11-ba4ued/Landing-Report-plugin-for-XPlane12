@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Generated runway index (derived from X-Plane scenery, never commit)
+/LandingReport_data/
+
+# Local logs and rendered previews
+Output/
+*.log
+preview_panel_live.png
+preview_panel_cn.png
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
