@@ -16,8 +16,8 @@ X-Plane 11/12 的着陆报告插件，用 FlyWithLua NG 脚本实现。逐帧采
 
 - **逐帧采样 + 亚帧接地**：不用 `do_often`，连续落地不累积漂移。
 - **FOQA 口径的接地值**：下降率用 `sim/flightmodel/position/local_vy`（真实垂直速度），
-  不用有阻尼滞后的气压 VSI；接地 G 取 `gforce_normal` 经 0.09 s 低通后的峰值，并跟踪
-  接地后 1.2 s。
+  不用有阻尼滞后的气压 VSI；接地 G 取 `gforce_normal` 经 3 点中值滤波后的峰值（丢掉单帧毛刺、
+  保留真实冲击幅值），并跟踪接地后 1.2 s。
 - **跑道识别**：跑道号、磁向、长度、道面、中线偏移、接地区距离、剩余跑道，来自本地
   生成的跑道索引；索引在脚本启动时就加载，短航线全程不超 150 m 也有示意图。
 - **弹跳判据抗减震干扰**：首次接地后 35 s 内、空中 0.30–10 s、离地质心峰值 0.35–8 m
@@ -63,7 +63,7 @@ X-Plane 11/12 的着陆报告插件，用 FlyWithLua NG 脚本实现。逐帧采
 每次着陆一个块：
 
 ```
-# ==== LandingReport v1.6 record begin ====
+# ==== LandingReport v1.7 record begin ====
 airport_icao=ZSNJ
 runway_id=07
 sink_rate_fpm=-88
@@ -76,7 +76,7 @@ grade=GOOD LANDING
 # ==== record end ====
 ```
 
-弹跳/擦碰事件跟在后面，格式为 `# ==== Event v1.6 begin ====`，22 个字段。
+弹跳/擦碰事件跟在后面，格式为 `# ==== Event v1.7 begin ====`，22 个字段。
 
 两个容易误读的字段：
 
@@ -91,15 +91,17 @@ grade=GOOD LANDING
 100 分起扣：下降率 30、峰值载荷 24、中线偏移 12、接地区 12、俯仰 10、滚转 6；
 弹跳每次 −7（最多 −24），擦碰每次 −26（最多 −45），冲出跑道 −10。
 
-`ideal` 按真实接地水平设定，按机型类别取值：
+`ideal` 取正常航班真实接地水平，`hard` 对齐波音检查门槛（737 约 600 fpm / 2.1 G），按机型类别取值：
 
-| 类别 | 代表机型 | 下降率 ideal / hard (fpm) | G ideal / hard |
-|---|---|---|---|
-| heavy | A330/A350/B747/B777/B787 | 130 / 700 | 1.12 / 1.85 |
-| narrow | A320 系、B737 | 120 / 620 | 1.10 / 1.72 |
-| regional | CRJ、E-Jet、ATR | 115 / 650 | 1.08 / 1.80 |
-| bizjet | Citation、Global、Gulfstream | 95 / 580 | 1.06 / 1.65 |
-| ga | C172、PA-28、DA40 | 150 / 800 | 1.15 / 2.10 |
+| 类别 | 代表机型 | 下降率 ideal / hard (fpm) | G ideal / hard | 接地区 good → hard (m) |
+|---|---|---|---|---|
+| heavy | A330/A350/B747/B777/B787 | 150 / 700 | 1.22 / 2.10 | 650 / 1300 |
+| narrow | A320 系、B737 | 140 / 620 | 1.20 / 2.00 | 550 / 1150 |
+| regional | CRJ、E-Jet、ATR | 135 / 620 | 1.18 / 1.95 | 520 / 1100 |
+| bizjet | Citation、Global、Gulfstream | 120 / 580 | 1.15 / 1.85 | 480 / 1000 |
+| ga | C172、PA-28、DA40 | 180 / 800 | 1.25 / 2.20 | 550 / 1300 |
+
+瞄准点在 300 m，737 落在 550 m 以内都算正常、不扣分；超过才开始扣，1150 m 才扣满。
 
 等级：≥96 `SMOOTH`、≥86 `GOOD`、≥74 `ACCEPTABLE`、≥62 `FIRM`、≥46 `HARD`，再低为
 `CRASH`。机型类别先看 ICAO 代码，取不到时按最大着陆重量分档。
@@ -166,4 +168,4 @@ python tools/render_panel.py
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。跑道索引由用户本机 X-Plane 数据生成，不包含在本仓库中。
+GNU GPL v3.0 或更高版本，见 [LICENSE](LICENSE)。跑道索引由用户本机 X-Plane 数据生成，不包含在本仓库中。

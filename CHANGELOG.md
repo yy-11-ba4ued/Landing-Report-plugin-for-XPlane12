@@ -2,6 +2,17 @@
 
 Versions before 1.4 were private iterations and are summarized, not itemized.
 
+## 1.7 — 2026-12-12
+
+- **Peak load no longer under-read.** The 0.09 s EMA kept only 30–40 % of a 3–5 frame impact,
+  so a normal 737 touchdown (≈1.45 g) was reported as 1.24 g. Replaced with a 3-sample median:
+  single-frame glitches are still dropped, real impacts keep their amplitude.
+- **Score thresholds re-based on real service landings.** Narrow: sink 140 / hard 620 fpm,
+  G 1.20 / hard 2.00, TDZ good 550 m / hard 1150 m (was 420 / 1200 — a normally long-ish
+  touchdown was being penalised). `hard` now lines up with the Boeing inspection trigger
+  (≈600 fpm / 2.1 g). Other classes scaled the same way.
+- Sink and touchdown pitch ideals loosened to match (140 fpm, 1.2° for narrow).
+
 ## 1.6 — 2026-11-26
 
 - **Touchdown measurement switched to FOQA practice.** Sink rate now comes from

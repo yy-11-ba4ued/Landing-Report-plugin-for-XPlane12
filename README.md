@@ -25,8 +25,8 @@ bounce event, not as two unrelated touchdowns.
   consecutive landings.
 - **FOQA-style touchdown values.** Sink rate comes from
   `sim/flightmodel/position/local_vy` (true vertical velocity), not the lagged barometric
-  VSI. Touchdown G is the peak of `gforce_normal` after a 0.09 s low-pass, tracked for
-  1.2 s after contact.
+  VSI. Touchdown G is the peak of `gforce_normal` after a 3-sample median filter (single-frame
+  spikes dropped, a real 2–3 frame impact kept at full height), tracked for 1.2 s after contact.
 - **Runway awareness.** Runway ID, heading, length, surface, centreline offset, touchdown
   zone distance and remaining runway, from a locally generated runway index. The index is
   loaded at script start, so short hops that never climb above 150 m still get a diagram.
@@ -78,7 +78,7 @@ diagram or touchdown-zone distance.
 One block per landing in `Output/LandingReport.txt`:
 
 ```
-# ==== LandingReport v1.6 record begin ====
+# ==== LandingReport v1.7 record begin ====
 timestamp_iso=...
 airport_icao=ZSNJ
 runway_id=07
@@ -93,7 +93,7 @@ grade=GOOD LANDING
 # ==== record end ====
 ```
 
-Bounce and strike events follow as `# ==== Event v1.6 begin ====` blocks with their own
+Bounce and strike events follow as `# ==== Event v1.7 begin ====` blocks with their own
 22 fields (time from touchdown, vertical speed, G, peak AGL, air time, contact force and
 location).
 
@@ -115,16 +115,20 @@ zone, pitch, roll, bounces, strikes and runway excursion. Weights: sink 30, G 24
 offset 12, TDZ 12, pitch 10, roll 6; bounce −7 each (max −24), strike −26 each (max −45),
 off-runway −10.
 
-`ideal` values are real touchdown values, not "grease job" ideals, and depend on aircraft
-class:
+`ideal` values follow what a normal service landing actually looks like, and `hard` follows the
+Boeing maintenance manual trigger points (≈600 fpm / 2.1 g for a 737):
 
-| Class | Aircraft (examples) | Sink ideal / hard (fpm) | G ideal / hard |
-|---|---|---|---|
-| heavy | A330/A350/B747/B777/B787 | 130 / 700 | 1.12 / 1.85 |
-| narrow | A320 family, B737 | 120 / 620 | 1.10 / 1.72 |
-| regional | CRJ, E-Jet, ATR | 115 / 650 | 1.08 / 1.80 |
-| bizjet | Citation, Global, Gulfstream | 95 / 580 | 1.06 / 1.65 |
-| ga | C172, PA-28, DA40 | 150 / 800 | 1.15 / 2.10 |
+| Class | Aircraft (examples) | Sink ideal / hard (fpm) | G ideal / hard | TDZ good → hard (m) |
+|---|---|---|---|---|
+| heavy | A330/A350/B747/B777/B787 | 150 / 700 | 1.22 / 2.10 | 650 / 1300 |
+| narrow | A320 family, B737 | 140 / 620 | 1.20 / 2.00 | 550 / 1150 |
+| regional | CRJ, E-Jet, ATR | 135 / 620 | 1.18 / 1.95 | 520 / 1100 |
+| bizjet | Citation, Global, Gulfstream | 120 / 580 | 1.15 / 1.85 | 480 / 1000 |
+| ga | C172, PA-28, DA40 | 180 / 800 | 1.25 / 2.20 | 550 / 1300 |
+
+The aim point sits at 300 m; touching down anywhere up to roughly 550 m is still a perfectly
+normal 737 landing and is not penalised. Landing long only starts costing points past that, and
+the full TDZ penalty needs 1150 m.
 
 Grades: ≥96 `SMOOTH`, ≥86 `GOOD`, ≥74 `ACCEPTABLE`, ≥62 `FIRM`, ≥46 `HARD`, below that
 `CRASH`.
@@ -198,7 +202,7 @@ python tools/render_panel.py
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GNU General Public License v3.0 or later — see [LICENSE](LICENSE).
 
 Runway index data is generated locally from the user's X-Plane installation and is not part
 of this repository.

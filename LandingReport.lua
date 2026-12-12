@@ -1,7 +1,7 @@
 --[[ ---------------------------------------------------------------------------
   LandingReport.lua — landing report / FOQA-style touchdown analysis for X-Plane
-  Version 1.6 · FlyWithLua NG 2.7+ · XP11 / XP12
-  SPDX-License-Identifier: MIT · Copyright (c) 2026 BA4UED
+  Version 1.7 · FlyWithLua NG 2.7+ · XP11 / XP12
+  SPDX-License-Identifier: GPL-3.0-or-later · Copyright (c) 2026 BA4UED
 
   What it does
     * Samples every frame inside do_every_frame; the clock accumulates from the
@@ -9,8 +9,9 @@
     * Touchdown time is interpolated between the last airborne frame and the
       first on-ground frame; attitude is averaged just before contact.
     * Touchdown sink rate uses sim/flightmodel/position/local_vy (true vertical
-      velocity) instead of the lagged barometric VSI. Touchdown G is the peak
-      of gforce_normal after a 0.09 s low-pass, tracked for 1.2 s after contact.
+      velocity) instead of the lagged barometric VSI. Touchdown G is the peak of
+      gforce_normal after a 3-sample median (single-frame spikes dropped, real
+      impact preserved), tracked for 1.2 s after contact.
     * 55 s popup (sim time) with KEEP / DISCARD / close. One key=value TXT
       record is written to Output/ when the timer expires or the panel closes.
     * Bounce: any re-contact within 35 s of the first touchdown, with 0.30–10 s
@@ -54,7 +55,7 @@ local cfg = {
   show_diagram         = true,   -- 显示跑道示意图
 }
 LR_CFG = cfg
-LR_VERSION = "1.6"
+LR_VERSION = "1.7"
 
 -- 本地时区偏移（日志里的 ISO 8601 时间戳用）
 local TZ_SUFFIX = "+00:00"
@@ -143,6 +144,17 @@ local bhdg, bgs, bias, blat, blon, bel, bon = {}, {}, {}, {}, {}, {}, {}
 local sh  = 0      -- 下一次写入下标
 local cnt = 0      -- 已写入样本数（<=NBUF）
 
+-- 3 点中值：只滞后 1 帧，单帧毛刺被完全丢掉，2 帧以上的真实冲击原样保留。
+-- 之前用 0.09 s 一阶 EMA，实测会把 3~5 帧的接地冲击削到 30%~40%，读数系统性偏小。
+local function median3(src, buf)
+  local a, b, c = src[1], src[2], src[3]
+  if a > b then a, b = b, a end
+  if b > c then b, c = c, b end
+  if a > b then a, b = b, a end
+  buf[1], buf[2], buf[3] = a, b, c
+  return b
+end
+
 -- ============================= 运行状态 =====================================
 local t_now      = 0      -- 运行时钟（模拟时间，暂停不累加）
 local raw_base   = nil
@@ -151,7 +163,9 @@ local air_since  = nil
 local air_peak   = 0      -- 本次离地期间最大 AGL（区分弹跳/复飞）
 local takeoff_mode, takeoff_ts  -- 已停用（v1.4 去掉起飞阶段判定），保留变量名防止旧代码引用
 local on_prev    = false
-local g_sm       = nil    -- 过载 EMA（低压滤波后的峰值才接近 QAR 里的 touchdown G）
+local g_filt     = nil    -- 过载 3 点中值（去单帧尖峰，同时保留真实接地冲击的幅值）
+local g_win      = { 0, 0, 0 }
+local g_sort     = { 0, 0, 0 }
 local vy_up_sign = 1      -- local_vy 的符号约定（+1=向上为正），飞行中用 AGL 斜率自动校准
 local cooldown   = 0      -- 该时刻之前不触发新记录
 local last_lat, last_lon, last_el = nil, nil, nil
@@ -423,24 +437,25 @@ local ACF_MAP = {
   { "TBM", "bizjet" }, { "BE20", "bizjet" },
 }
 
--- 机型分档：ideal=不扣分起点，hard=扣满分的位置。数值越贴近 ideal 分越高。
--- 小飞机（ga）天生下降率大、G 大，ideal/hard 都放宽；窄体按民航常规接地标准收紧。
+-- 机型分档：ideal=不扣分起点，hard=扣满分的位置。
+-- ideal 取“正常航班真实接地水平”，不是抹油理想值：737 接地瞬间常见 120~200 fpm、
+-- 1.2~1.5 G，接地惯性点 300~500 m。hard 对齐波音检查门槛：600 fpm / 2.1 G。
 local PROFILE = {
-  heavy    = { sink_ideal = 130, sink_hard = 700, g_ideal = 1.12, g_hard = 1.85,
-               off_good = 1.5, off_bad = 15, tdz_lo = 250, tdz_hi = 450, tdz_bad = 1300,
-               pitch_lo = 1.5, pitch_hi = 6.5, roll_good = 1.0, roll_bad = 6.0 },
-  narrow   = { sink_ideal = 120, sink_hard = 620, g_ideal = 1.10, g_hard = 1.72,
-               off_good = 1.5, off_bad = 15, tdz_lo = 200, tdz_hi = 420, tdz_bad = 1200,
-               pitch_lo = 1.5, pitch_hi = 7.0, roll_good = 1.0, roll_bad = 6.0 },
-  regional = { sink_ideal = 115, sink_hard = 650, g_ideal = 1.08, g_hard = 1.80,
-               off_good = 2.0, off_bad = 18, tdz_lo = 180, tdz_hi = 400, tdz_bad = 1200,
-               pitch_lo = 2.0, pitch_hi = 8.0, roll_good = 1.5, roll_bad = 8.0 },
-  bizjet   = { sink_ideal = 95,  sink_hard = 580, g_ideal = 1.06, g_hard = 1.65,
-               off_good = 1.5, off_bad = 14, tdz_lo = 150, tdz_hi = 350, tdz_bad = 1000,
-               pitch_lo = 2.0, pitch_hi = 8.0, roll_good = 1.5, roll_bad = 7.0 },
-  ga       = { sink_ideal = 150, sink_hard = 800, g_ideal = 1.15, g_hard = 2.10,
-               off_good = 3.0, off_bad = 25, tdz_lo = 150, tdz_hi = 500, tdz_bad = 1400,
-               pitch_lo = 1.0, pitch_hi = 9.0, roll_good = 2.0, roll_bad = 10.0 },
+  heavy    = { sink_ideal = 150, sink_hard = 700, g_ideal = 1.22, g_hard = 2.10,
+               off_good = 1.5, off_bad = 15, tdz_lo = 300, tdz_hi = 650, tdz_bad = 1300,
+               pitch_lo = 1.3, pitch_hi = 6.5, roll_good = 1.0, roll_bad = 6.0 },
+  narrow   = { sink_ideal = 140, sink_hard = 620, g_ideal = 1.20, g_hard = 2.00,
+               off_good = 1.5, off_bad = 15, tdz_lo = 250, tdz_hi = 550, tdz_bad = 1150,
+               pitch_lo = 1.2, pitch_hi = 7.0, roll_good = 1.0, roll_bad = 6.0 },
+  regional = { sink_ideal = 135, sink_hard = 620, g_ideal = 1.18, g_hard = 1.95,
+               off_good = 2.0, off_bad = 18, tdz_lo = 220, tdz_hi = 520, tdz_bad = 1100,
+               pitch_lo = 1.6, pitch_hi = 8.0, roll_good = 1.5, roll_bad = 8.0 },
+  bizjet   = { sink_ideal = 120, sink_hard = 580, g_ideal = 1.15, g_hard = 1.85,
+               off_good = 1.5, off_bad = 14, tdz_lo = 200, tdz_hi = 480, tdz_bad = 1000,
+               pitch_lo = 1.6, pitch_hi = 8.0, roll_good = 1.5, roll_bad = 7.0 },
+  ga       = { sink_ideal = 180, sink_hard = 800, g_ideal = 1.25, g_hard = 2.20,
+               off_good = 3.0, off_bad = 25, tdz_lo = 200, tdz_hi = 550, tdz_bad = 1300,
+               pitch_lo = 0.8, pitch_hi = 9.0, roll_good = 2.0, roll_bad = 10.0 },
 }
 
 local function acf_class()
@@ -1133,19 +1148,16 @@ function lr_main_loop()
   if sh > NBUF then sh = 1 end
   if cnt < NBUF then cnt = cnt + 1 end
   local i = sh
-  -- 过载低通：真实飞机记的是加速度计经滤波后的峰值（QAR 里是处理后的值），
-  -- 一阶 EMA、时间常数 0.09 s，约等于 10 Hz 带宽，刚好滤掉起落架单帧尖峰。
-  local dt_f = (cnt > 1) and (t_now - bt[idx_back(1)]) or 0.02
-  if dt_f < 0.004 then dt_f = 0.004 elseif dt_f > 0.06 then dt_f = 0.06 end
-  if g_sm == nil then g_sm = dr_gf else
-    g_sm = g_sm + (dr_gf - g_sm) * (dt_f / (0.09 + dt_f))
-  end
+  -- 过载：原始 gforce_normal 走 3 点中值。真实飞机记录的是加速度计峰值，
+  -- 只滤掉单帧毛刺，不能把整个冲击都滤平（EMA 0.09 s 会把 3~5 帧的冲击削掉 6~7 成）。
+  g_win[1], g_win[2], g_win[3] = g_win[2], g_win[3], dr_gf
+  g_filt = median3(g_win, g_sort)
   bt[i]   = t_now
   bagl[i] = dr_agl
   bvs[i]  = dr_vs
   blvy[i] = dr_lvy
   bg[i]   = dr_gf
-  bgm[i]  = g_sm
+  bgm[i]  = g_filt
   bpit[i] = dr_pit
   brol[i] = dr_rol
   bpr[i]  = dr_prad
@@ -1202,8 +1214,8 @@ function lr_main_loop()
 
   -- 接地后跟踪：峰值 G、前轮接地时刻、补跑道匹配
   if R then
-    if t_now <= R.t_td + 1.2 and g_sm and g_sm > R.g_peak then
-      R.g_peak = g_sm
+    if t_now <= R.t_td + 1.2 and g_filt and g_filt > R.g_peak then
+      R.g_peak = g_filt
     end
     -- 峰值 G 跟踪结束后重算评分：初次打分时只看到接地前两帧，会系统性少扣过载分
     if (not R.scored_final) and t_now >= R.t_td + 1.2 then
