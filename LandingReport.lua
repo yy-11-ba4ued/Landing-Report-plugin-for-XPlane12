@@ -55,7 +55,7 @@ local cfg = {
   show_diagram         = true,   -- 显示跑道示意图
 }
 LR_CFG = cfg
-LR_VERSION = "1.7"
+LR_VERSION = "1.8"
 
 -- 本地时区偏移（日志里的 ISO 8601 时间戳用）
 local TZ_SUFFIX = "+00:00"
@@ -1239,7 +1239,7 @@ function lr_main_loop()
         R.rwy_len, R.rwy_wid, R.surf = rwy.len, rwy.wid, rwy.surf
         R.rwy_hdg = rwy.hdg
         R.on_rwy = (math.abs(rwy.off) <= (rwy.wid or 0) * 0.5 + 2.0)
-          and (rwy.dist >= -2.0) and (rwy.dist <= (rwy.len or 0) + 2.0)
+          and (R.dist >= -2.0) and (R.dist <= (rwy.len or 0) + 2.0)
         R.xw = R.wspd_kt * math.sin(math.rad(R.wdir - rwy.hdg))
         R.hw = R.wspd_kt * math.cos(math.rad(R.wdir - rwy.hdg))
         compute_score(R)
@@ -1482,8 +1482,13 @@ function lr_draw()
     end
 
     local lenm = R.rwy_len or 0
+    -- 瞄准点标志位置：MH5001 8.2.5 / ICAO 按可用着陆距离分档
+    --   <800 m → 150 m；800~1200 → 250 m；1200~2400 → 300 m；≥2400 → 400 m
+    -- 3.6 km 跑道画 300 m 会让 400 m 处的真实大白块跑到落点前面，看着像"落点偏后"。
     local aim_m = 150
-    if lenm >= 1400 then aim_m = 300 elseif lenm >= 800 then aim_m = 200 end
+    if lenm >= 2400 then aim_m = 400
+    elseif lenm >= 1200 then aim_m = 300
+    elseif lenm >= 800 then aim_m = 250 end
     if lenm > 1 then
       local tdz_hi = (PROFILE[R.acf_class or "narrow"] or PROFILE.narrow).tdz_hi
       local tf = math.min(1.0, tdz_hi / lenm)
@@ -1499,19 +1504,29 @@ function lr_draw()
         graphics.draw_line(tx, dyc - dh * 0.5, tx, dyc - dh * 0.5 + 4 * s)
       end
 
-      -- 入口后：先一组三条杠，再两排大白块（瞄准点），均在中线上下各一组
+      -- 接地带标志：自入口 150 m 起每 150 m 一对，条数 3/2/1 递减，
+      -- 与瞄准点相距 50 m 以内的那几对省略（MH5001 8.2.6）
       if aim_m < lenm then
         local ax = dx1 + (dx2 - dx1) * (aim_m / lenm)
-        local bx = dx1 + (dx2 - dx1) * (math.max(aim_m * 0.4, 40) / lenm)
         local bw = math.max(5 * s, math.min(12 * s, (dx2 - dx1) * 45 / lenm))
         graphics.set_color(1, 1, 1, 0.92)
-        for _, sgn in ipairs({ 1, -1 }) do
-          -- 三条杠（入口侧）
-          for k = 0, 2 do
-            local yy = dyc + sgn * (dh * 0.20 + k * 3.2 * s)
-            graphics.draw_rectangle(bx, yy - 0.6 * s, bx + bw * 0.6, yy + 0.6 * s)
+        local pair_m, bars = 150, 3
+        local last_pair = math.min(900, lenm * 0.4)
+        while pair_m <= last_pair do
+          if math.abs(pair_m - aim_m) > 50 then
+            local bx = dx1 + (dx2 - dx1) * (pair_m / lenm)
+            for _, sgn in ipairs({ 1, -1 }) do
+              for k = 0, bars - 1 do
+                local yy = dyc + sgn * (dh * 0.20 + k * 3.2 * s)
+                graphics.draw_rectangle(bx, yy - 0.6 * s, bx + bw * 0.6, yy + 0.6 * s)
+              end
+            end
           end
-          -- 大白块
+          pair_m = pair_m + 150
+          bars = math.max(1, bars - 1)
+        end
+        -- 大白块（瞄准点）
+        for _, sgn in ipairs({ 1, -1 }) do
           local cy2 = dyc + sgn * dh * 0.30
           graphics.draw_rectangle(ax - bw * 0.5, cy2 - 1.8 * s, ax + bw * 0.5, cy2 + 1.8 * s)
         end

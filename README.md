@@ -126,9 +126,10 @@ Boeing maintenance manual trigger points (≈600 fpm / 2.1 g for a 737):
 | bizjet | Citation, Global, Gulfstream | 120 / 580 | 1.15 / 1.85 | 480 / 1000 |
 | ga | C172, PA-28, DA40 | 180 / 800 | 1.25 / 2.20 | 550 / 1300 |
 
-The aim point sits at 300 m; touching down anywhere up to roughly 550 m is still a perfectly
-normal 737 landing and is not penalised. Landing long only starts costing points past that, and
-the full TDZ penalty needs 1150 m.
+The aim point sits at 400 m on runways of 2400 m or more, 300 m on 1200–2400 m runways
+(MH 5001 / ICAO). Touching down anywhere up to roughly 550 m is still a perfectly normal 737
+landing and is not penalised. Landing long only starts costing points past that, and the full
+TDZ penalty needs 1150 m.
 
 Grades: ≥96 `SMOOTH`, ≥86 `GOOD`, ≥74 `ACCEPTABLE`, ≥62 `FIRM`, ≥46 `HARD`, below that
 `CRASH`.

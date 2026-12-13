@@ -2,6 +2,16 @@
 
 Versions before 1.4 were private iterations and are summarized, not itemized.
 
+## 1.8 — 2026-12-13
+
+- **Runway diagram markings follow MH 5001 / ICAO.** The aiming point is now drawn at 400 m on
+  2400 m-plus runways, 300 m on 1200–2400 m, 250 m and 150 m below that. Touchdown zone bar pairs
+  start at 150 m and step 150 m, with 3/2/1 bars, omitting pairs within 50 m of the aiming point.
+  Previously the block was always painted at 300 m, so on a 3.6 km runway it sat ~100 m early and
+  a normal 314 m touchdown looked like it had landed on/after the block.
+- Touchdown position itself is unchanged: it is X-Plane's aircraft reference point (essentially the
+  CG, ~1 m ahead of the main wheels), not the camera or the cockpit.
+
 ## 1.7 — 2026-12-12
 
 - **Peak load no longer under-read.** The 0.09 s EMA kept only 30–40 % of a 3–5 frame impact,

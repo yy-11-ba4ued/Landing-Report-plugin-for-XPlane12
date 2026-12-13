@@ -76,7 +76,9 @@ runway_surface           道面代码转文字：ASPH / CONC / TURF / DIRT / GRV
 on_runway                是否落在铺筑面内：YES / NO / UNKNOWN（未匹配跑道）
 offset_m                 接地点距跑道中线的横向偏移（米，带符号：正=左，负=右）
 offset_side              LEFT / RIGHT / CENTER（|offset|<0.5 m 记 CENTER）
-touchdown_zone_m         接地点距该跑道入口（threshold）的纵向距离（米）
+touchdown_zone_m         接地点距该跑道入口（threshold）的纵向距离（米）。位置取 X-Plane 的
+                         latitude/longitude，即**飞机参考点（重心）**、不是摄像头/驾驶舱；
+                         737 主轮在重心之后约 1~1.5 m，这个偏差在示意图上不到 1 px
 remaining_m              接地点到跑道另一端的剩余长度（米）
 nearest_airport          未匹配跑道时，索引里最近的机场 ICAO（11 km 内有才给）
 nearest_airport_dist_km  到上述机场参考点的距离（km，1 位小数）
@@ -271,6 +273,12 @@ v1.7  过载滤波从 0.09 s 一阶 EMA 换成 3 点中值：EMA 只保留 3~5 �
       评分阈值按真实航班重标：narrow sink ideal 140 / hard 620，G ideal 1.20 / hard 2.00，
       TDZ hi 550 / bad 1150（原来 420 / 1200 过严，正常略靠后的落点被扣分）；其余四档同步调整，
       hard 对齐波音检查门槛（≈600 fpm / 2.1 G）。
+v1.8  跑道示意图标志位置按 MH5001/ICAO 分档重排：瞄准点 2400 m 及以上 400 m、
+      1200~2400 m 300 m、800~1200 m 250 m、不足 800 m 150 m；接地带标志自入口 150 m
+      起每 150 m 一对、条数 3/2/1 递减，与瞄准点相距 50 m 以内的省略。
+      （原来固定把大白块画在 300 m，3.6 km 跑道上真实大白块在 400 m，落点看着像"偏后"。）
+      接地点位置不变：用 X-Plane 的 latitude/longitude（飞机参考点，约等于重心，
+      主轮在其后约 1~1.5 m，示意图上不到 1 px），不是摄像头或驾驶舱。
 
 ================================================================================
 八、典型记录（v1.5 示例；字段结构 v1.7 未变，数值口径见第七节）
