@@ -30,13 +30,21 @@ bounce event, not as two unrelated touchdowns.
 - **Runway awareness.** Runway ID, heading, length, surface, centreline offset, touchdown
   zone distance and remaining runway, from a locally generated runway index. The index is
   loaded at script start, so short hops that never climb above 150 m still get a diagram.
-- **Bounce detection that survives gear compression.** A re-contact counts as a bounce only
-  if it happens within 35 s, after 0.30–10 s airborne, with 0.35–8 m peak AGL. Smaller hops
-  are suspension travel, not bounces.
+- **Bounce detection driven by actual wheel load.** Ground state comes from
+  `sim/flightmodel2/gear/tire_vertical_force_n_mtr` — the sum of every tire's normal force over the
+  gross weight. Rolling reads ~1.0, real liftoff reaches 0; oleo compression and rebound only change
+  the number, never zero it. A re-contact within 35 s with 0.30–10 s of genuinely unloaded wheels is
+  a bounce; without that data the plugin falls back to "rise 0.25 m above the rolling attitude plus
+  a real sink rate".
 - **Strike detection.** Tail, wingtip and structural contacts from `misc/contact`, filtered
   against gear geometry so third-party gear points do not produce phantom wingtip strikes.
+- **One main gear lifting and settling back** (the aircraft stays down, only one side unloads) is
+  logged as `GEAR_REBOUND` instead of a bounce, and the touchdown-G score only looks at the first
+  0.5 s so that single-wheel impact cannot pose as a hard landing.
+- **Weather and time in the record.** Visibility, ceiling, cloud cover, rain, turbulence, QNH and
+  OAT at touchdown, plus the sim local and Zulu clocks, so any landing can be reproduced.
 - **One log file.** `Output/LandingReport.txt` only; CSV is available but off by default.
-  Event blocks (bounce / strike) are appended right after the landing record.
+  Event blocks (bounce / gear rebound / strike) are appended right after the landing record.
 - **55 s popup** in sim time, with `KEEP` (freeze and inspect), `DISCARD`, and close-to-save.
 - **English UI only**, drawn with the three built-in FlyWithLua fonts (10 / 12 / 18 px) and
   a fake-bold offset — no external font files, no texture loading.
@@ -75,10 +83,10 @@ diagram or touchdown-zone distance.
 
 ## What gets logged
 
-One block per landing in `Output/LandingReport.txt`:
+One block per landing in `Output/LandingReport.txt` (60 keys, documented below):
 
 ```
-# ==== LandingReport v1.7 record begin ====
+# ==== LandingReport v1.11 record begin ====
 timestamp_iso=...
 airport_icao=ZSNJ
 runway_id=07
@@ -93,9 +101,9 @@ grade=GOOD LANDING
 # ==== record end ====
 ```
 
-Bounce and strike events follow as `# ==== Event v1.7 begin ====` blocks with their own
-22 fields (time from touchdown, vertical speed, G, peak AGL, air time, contact force and
-location).
+Bounce, gear-rebound and strike events follow as `# ==== Event v1.11 begin ====` blocks with their own
+23 fields (time from touchdown, vertical speed, G, peak AGL, rise above the rolling attitude,
+air time, contact force and location).
 
 Every key, unit and empty-value convention is documented in
 [`docs/LogSpec.txt`](docs/LogSpec.txt) (Chinese; the field names themselves are English).
@@ -138,17 +146,30 @@ A class is chosen from the ICAO type code, with maximum landing weight as fallba
 
 ## Bounce rules
 
-A touchdown becomes a bounce of the previous landing when **all** of these hold:
+Ground state is measured, not guessed: the plugin sums `tire_vertical_force_n_mtr` over every gear
+and divides by gross weight. Any load on the tires means the aircraft is on the ground, whatever
+`on_ground` says; the state only becomes "airborne" after that ratio stays below
+`wheel_load_off` (5 %) for `wheel_off_min` (0.10 s).
+
+A re-contact becomes a bounce of the previous landing when all of these hold:
 
 | Condition | Value |
 |---|---|
 | Time since previous touchdown | ≤ 35 s |
 | Airborne time | 0.30 – 10 s |
-| Peak AGL above runway | 0.35 – 8 m |
+| Peak AGL above runway | ≤ 8 m |
+| Wheels verifiably unloaded | yes (when the load data is available) |
 
-A re-contact outside the window is a new landing. The 0.35 m / 0.30 s minimum exists because
-`y_agl` measures the centre of gravity: oleo extension alone moves it 0.2–0.3 m, so a wheel
-that never left the ground would otherwise be counted as a bounce.
+Without the load data it falls back to the geometric test: rise ≥ 0.25 m above the rolling attitude
+**and** a real sink rate at the re-contact (≥ 100 fpm, or ≥ 0.45 m rise). The rise is relative to the
+aircraft's normal on-ground attitude, tracked with a slow filter over ground frames, because `y_agl`
+reports the reference point height — already ~0.6 m on a rolling 737 — so an absolute threshold
+cannot tell a hop from an oleo rebound. Rejected candidates are logged to `FlyWithLua_Debug.txt`
+(`bounce? ignored rise=... air=... vs=... load=...`) and never counted.
+
+When only one main gear unloads (below 4 % of weight for at least 0.10 s) while another wheel still
+carries the aircraft, that is a `GEAR_REBOUND` event: `gear_rebound_count` goes up, no bounce is
+counted and no score is taken, because the G term uses `g_score_window` (0.5 s) after touchdown.
 
 ## Configuration
 
@@ -164,8 +185,13 @@ Everything sits in the `cfg` table at the top of `LandingReport.lua`:
 | `save_csv` | false | Also write CSV (machine analysis) |
 | `bounce_window` | 35 | Seconds that still belong to the same landing |
 | `bounce_airtime` | 10.0 | Max airborne time for a bounce |
-| `bounce_agl` / `bounce_agl_min` | 8.0 / 0.35 | AGL window (m) |
+| `bounce_agl` | 8.0 | Max peak AGL for a bounce (m) |
+| `wheel_load_off` | 0.05 | Tire load ÷ weight below which the wheels count as off the ground |
+| `wheel_off_min` | 0.10 | How long that has to hold (s) |
+| `bounce_rise` | 0.25 | Min rise above the rolling attitude (m), fallback only |
+| `bounce_vs` | 100 | Min sink rate at the re-contact (fpm), fallback only |
 | `bounce_airmin` | 0.30 | Min airborne time for a bounce |
+| `g_score_window` | 0.50 | Seconds of post-touchdown G used by the score |
 | `touch_min_airtime` | 0.40 | Min airborne time to create a new report |
 
 ## Development

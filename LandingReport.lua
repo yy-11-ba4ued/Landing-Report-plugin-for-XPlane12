@@ -1,6 +1,6 @@
 --[[ ---------------------------------------------------------------------------
   LandingReport.lua — landing report / FOQA-style touchdown analysis for X-Plane
-  Version 1.7 · FlyWithLua NG 2.7+ · XP11 / XP12
+  Version 1.11 · FlyWithLua NG 2.7+ · XP11 / XP12
   SPDX-License-Identifier: GPL-3.0-or-later · Copyright (c) 2026 BA4UED
 
   What it does
@@ -14,11 +14,22 @@
       impact preserved), tracked for 1.2 s after contact.
     * 55 s popup (sim time) with KEEP / DISCARD / close. One key=value TXT
       record is written to Output/ when the timer expires or the panel closes.
-    * Bounce: any re-contact within 35 s of the first touchdown, with 0.30–10 s
-      airborne and 0.35–8 m peak AGL, is logged as a bounce of the same landing
-      rather than a new report. Lower hops are gear-strut extension, not bounces.
+    * Airborne state is decided from the actual wheel load: the sum of every
+      gear's tire normal force over the current gross weight. On the ground that
+      ratio is ~1.0; it reaches 0 only when the tires really leave the runway, so
+      oleo compression / rebound can no longer fake a liftoff.
+    * Bounce: a re-contact within 35 s of the first touchdown, 0.30–10 s airborne
+      and ≤ 8 m AGL. When the wheel-load data is available the physical evidence
+      decides (tires unloaded = real bounce); otherwise it falls back to "rise
+      0.25 m above the rolling attitude plus a real sink rate".
     * Strikes (tail / wingtip / structure) come from misc contact points and are
       filtered against gear geometry, so third-party gear noise is ignored.
+    * One main gear lifting and settling back while the aircraft stays down is
+      logged as GEAR_REBOUND: it is not a bounce, and the touchdown-G score only
+      looks at the first 0.5 s so that re-contact cannot pose as a hard landing.
+    * The weather at touchdown (visibility, ceiling, cloud cover, rain,
+      turbulence, QNH, OAT) is recorded next to the wind, along with the sim
+      local/Zulu time, so a report can be reproduced later.
     * The runway index loads at script start, so short hops that never climb
       above 150 m still get a runway diagram and touchdown-zone distance.
 
@@ -49,13 +60,20 @@ local cfg = {
   bounce_window        = 35,     -- 首次接地后多少秒内算“同一次着陆”（再晚也不可能发生第二次着陆）
   bounce_airtime       = 10.0,   -- 弹跳：两次接地的空中时间上限（秒）
   bounce_agl           = 8.0,    -- 弹跳：离地最大高度上限（米）；超过即判定为复飞/新一次落地
-  bounce_agl_min       = 0.35,   -- 弹跳：离地最小高度（米），低于此值算减震支柱伸缩/轮子抖动
+  bounce_rise          = 0.25,   -- 弹跳：比"接地后的正常滚动姿态"抬高多少才算离地（米）——
+                                 --   y_agl 是机身参考点离地高，738 滑跑时就约 0.6 m，
+                                 --   所以只能看"相对基准抬升"，不能用绝对 AGL 当阈值
+  bounce_vs            = 100,    -- 弹跳：再次接地时的下降率下限（fpm）。真弹跳必然以明显下降率砸回，
+                                 --   只有 on_ground 掉一下、垂直速度≈0 的是减震支柱回弹
   bounce_airmin        = 0.30,   -- 弹跳：最短空中时间（秒），更短视为起落架抖动
+  g_score_window       = 0.50,   -- 评分用接地冲击窗（秒）：只取接地后这段时间的过载峰值
+  wheel_load_off       = 0.05,   -- 离地判据（物理）：全部机轮法向载荷之和占总重的比例低于它 = 真的离地
+  wheel_off_min        = 0.10,   -- 离地要持续这么久才算数（秒），滤掉单帧
   touch_min_airtime    = 0.40,   -- 新报告：最少离地时间（秒），更短视为轮子抖动
   show_diagram         = true,   -- 显示跑道示意图
 }
 LR_CFG = cfg
-LR_VERSION = "1.8"
+LR_VERSION = "1.11"
 
 -- 本地时区偏移（日志里的 ISO 8601 时间戳用）
 local TZ_SUFFIX = "+00:00"
@@ -110,6 +128,10 @@ local mis_y      = dataref_table("sim/flightmodel2/misc/contact/y")
 local mis_z      = dataref_table("sim/flightmodel2/misc/contact/z")
 local mis_water  = dataref_table("sim/flightmodel2/misc/contact/on_water")
 local gear_ong   = dataref_table("sim/flightmodel2/gear/on_ground")
+-- 每个机轮的法向载荷（N）：这是"轮子到底有没有被跑道托着"的直接测量，
+-- 比 on_ground 布尔量可靠得多——布尔量会抖，载荷不会撒谎。
+local ok_vfrc, gear_vfrc = pcall(dataref_table, "sim/flightmodel2/gear/tire_vertical_force_n_mtr")
+if not ok_vfrc then gear_vfrc = nil end
 local gear_xn    = dataref_table("sim/aircraft/parts/acf_gear_xnodef")
 local gear_type  = dataref_table("sim/aircraft/parts/acf_gear_type")
 
@@ -135,6 +157,24 @@ dataref("dr_wdir",   "sim/weather/aircraft/wind_now_direction_degt","readonly")
 dataref("dr_wspd",   "sim/weather/aircraft/wind_now_speed_msc",     "readonly")
 dataref("dr_wt",     "sim/flightmodel/weight/m_total",              "readonly")
 dataref("dr_fuel",   "sim/flightmodel/weight/m_fuel_total",         "readonly")
+
+-- 天气（顺带把这次的天气条件记进报告：能证明"当时是什么天气"，也方便事后复盘）
+-- 这些 DataRef 在个别版本/机模里可能不存在，用 soft 绑定：找不到就置 nil，日志留空，不报错。
+local function soft_dataref(var, name)
+  local ok = pcall(dataref, var, name, "readonly")
+  if not ok then _G[var] = nil end
+  return ok
+end
+soft_dataref("dr_wx_vis", "sim/weather/aircraft/visibility_reported_sm")
+soft_dataref("dr_wx_qnh", "sim/weather/aircraft/qnh_pas")
+soft_dataref("dr_wx_oat", "sim/weather/aircraft/temperature_ambient_deg_c")
+local ok_cvr, wx_cover = pcall(dataref_table, "sim/weather/aircraft/cloud_coverage_percent")
+if not ok_cvr then wx_cover = nil end
+local ok_cld, wx_cloud = pcall(dataref_table, "sim/weather/aircraft/cloud_base_msl_m")
+if not ok_cld then wx_cloud = nil end
+local ok_trb, wx_turb  = pcall(dataref_table, "sim/weather/aircraft/turbulence")
+if not ok_trb then wx_turb = nil end
+soft_dataref("dr_wx_rain", "sim/weather/region/rain_percent")
 
 -- ============================= 环形缓冲区 ===================================
 local NBUF = 4096
@@ -166,6 +206,18 @@ local on_prev    = false
 local g_filt     = nil    -- 过载 3 点中值（去单帧尖峰，同时保留真实接地冲击的幅值）
 local g_win      = { 0, 0, 0 }
 local g_sort     = { 0, 0, 0 }
+local agl_filt   = 0      -- 离地高同样走 3 点中值：y_agl 偶尔会单帧跳一下，不能让"假抬高"触发弹跳
+local agl_win    = { 0, 0, 0 }
+local agl_sort   = { 0, 0, 0 }
+local air_base   = nil    -- 本次离地瞬间的 AGL 基准（=接地后正常滚动姿态），弹跳只算相对它的抬升
+local wheel_ratio = nil   -- 全部机轮法向载荷 / 总重：约 1.0=完全压在地上，≈0=真离地
+local wheel_peak  = 0     -- 见过的最小"压地"比例峰值，用来确认这套载荷数据是活的
+local wheel_off_since = nil
+local air_phys    = false -- 本次离地是由机轮载荷判定的（物理证据），不是靠 on_ground 标志
+local gear_ratio  = {}    -- 每个机轮载荷占全重的比例（本帧），用于识别"单侧主轮被抬起"
+local gear_loaded = {}    -- 每个机轮是否处于受压状态
+local gear_seen   = {}    -- 该机轮是否曾经压过地（否则不算"重新接地"）
+local gear_off_t  = {}    -- 该机轮卸载的时刻
 local vy_up_sign = 1      -- local_vy 的符号约定（+1=向上为正），飞行中用 AGL 斜率自动校准
 local cooldown   = 0      -- 该时刻之前不触发新记录
 local last_lat, last_lon, last_el = nil, nil, nil
@@ -502,7 +554,9 @@ local function compute_score(r)
   pen_total = pen_total + pen.sink
 
   -- 过载峰值（同样从 ideal 起扣，窄体 1.72 G 扣满）
-  local g = r.g_peak or 1
+  -- 评分用"接地冲击窗"内的峰值（g_imp）：接地 0.5 s 之后单个主轮被重新抬起再落回，
+  -- 那是另一回事（会单独记 GEAR_REBOUND 事件），不能拿来当整机砸地的过载。
+  local g = r.g_imp or r.g_peak or 1
   pen.g = W_G * neg((g - p.g_ideal) / (p.g_hard - p.g_ideal)) ^ 0.90
   pen_total = pen_total + pen.g
 
@@ -556,6 +610,45 @@ local function compute_score(r)
 end
 
 -- ============================= 生成报告 =====================================
+-- 接地那一刻的天气快照：能见度、云底（AGL）、云量、降雨、颠簸、QNH、外界温度
+local function wx_snapshot(elev_m)
+  local w = {}
+  if dr_wx_vis ~= nil then w.vis_sm = dr_wx_vis end
+  if dr_wx_qnh ~= nil and dr_wx_qnh > 10000 then w.qnh_hpa = dr_wx_qnh / 100 end
+  if dr_wx_oat ~= nil then w.oat_c = dr_wx_oat end
+  if dr_wx_rain ~= nil then w.rain_pct = dr_wx_rain * 100 end
+  if wx_cover then
+    local best = 0
+    for k = 0, 2 do
+      local c = wx_cover[k] or 0
+      if c > best then best = c end
+    end
+    if best > 0 then w.cover_pct = best * 100 end
+  end
+  if wx_cover and wx_cloud then
+    local base = nil
+    for k = 0, 2 do
+      local c = wx_cover[k] or 0
+      local b = wx_cloud[k] or 0
+      if c >= 0.05 and b > 0 and (base == nil or b < base) then base = b end
+    end
+    if base and elev_m then
+      base = base - elev_m                      -- 云底按 AGL（离地）
+      if base < 0 then base = 0 end
+    end
+    if base then w.ceil_ft = base * 3.28084 end
+  end
+  if wx_turb then
+    local tm = 0
+    for k = 0, 12 do
+      local t = wx_turb[k] or 0
+      if t > tm then tm = t end
+    end
+    w.turb = tm
+  end
+  return w
+end
+
 local function build_report(t_hit, phase)
   local i_air = idx_back(1)          -- 接地前最后一帧
   local i_now = idx_back(0)          -- 接地帧
@@ -612,12 +705,16 @@ local function build_report(t_hit, phase)
 
   local rwy, n_icao, n_km = nearest_runway(lat, lon, hdg)
 
+  local wx = wx_snapshot(elev)
+
   local r = {
     t_td = t_td,
     t_air = t_air,
     lat = lat, lon = lon, elev = elev, hdg = hdg,
     vs_fpm = vs_fpm, vs_geo = vs_geo, vs_inst = vs_inst, vs_50 = vs_50, vs_max = vs_max,
-    g_td = g_td, g_peak = g_peak,
+    g_td = g_td, g_peak = g_peak, g_imp = g_peak,
+    wx = wx,
+    gear_rebound = 0,
     pitch = pitch, roll = roll, prate = prate,
     gs_kt = gs_kt, ias_kt = ias, tas_kt = tas_kt,
     wdir = wdir, wspd_kt = wspd_kt,
@@ -627,6 +724,7 @@ local function build_report(t_hit, phase)
     strikes = {},
     bounce_max_vs = 0,
     bounce_max_g = 0,
+    agl_td = agl_filt,        -- 接地瞬间的机身离地高：弹跳只算相对它的抬升
     phase = phase or "LANDING",
     nose_delay = nil,
     time_str = os.date("%H:%M:%S"),
@@ -698,9 +796,14 @@ local function reset_session()
   cnt = 0
   sh = 0
   air_since = nil
+  air_peak = 0
+  air_base = nil
   on_prev = false
   R = nil
   cooldown = 0
+  wheel_off_since = nil
+  wheel_peak = 0
+  air_phys = false
 end
 
 -- ============================= 日志写入 =====================================
@@ -750,7 +853,9 @@ local CSV_HEAD = "timestamp_iso,sim_local_time,sim_zulu_time,airport_icao,runway
   "sink_rate_50ft_fpm,sink_rate_max_10s_fpm,g_touchdown,g_peak,pitch_deg,roll_deg," ..
   "pitch_rate_dps,heading_deg,gs_kt,ias_kt,tas_kt,wind_dir_deg,wind_speed_kt," ..
   "crosswind_kt,headwind_kt,lat_deg,lon_deg,elevation_ft,weight_t,fuel_t," ..
-  "bounce_count,bounce_max_vs_fpm,bounce_max_g,strike_count,strike_types," ..
+  "wx_visibility_sm,wx_ceiling_ft,wx_cloud_cover_pct,wx_rain_pct,wx_turbulence," ..
+  "wx_qnh_hpa,wx_oat_c," ..
+  "bounce_count,bounce_max_vs_fpm,bounce_max_g,gear_rebound_count,strike_count,strike_types," ..
   "contact_phase,aircraft_class,nosegear_delay_s,sample_hz,sample_interval_ms," ..
   "score,grade,aircraft_icao,aircraft_tail,plugin_version\n"
 
@@ -824,6 +929,13 @@ write_report = function(r)
     "wind_speed_kt=" .. num(r.wspd_kt, 0),
     "crosswind_kt=" .. num(r.xw, 1),
     "headwind_kt=" .. num(r.hw, 1),
+    "wx_visibility_sm=" .. num(r.wx and r.wx.vis_sm, 1),
+    "wx_ceiling_ft=" .. num(r.wx and r.wx.ceil_ft, 0),
+    "wx_cloud_cover_pct=" .. num(r.wx and r.wx.cover_pct, 0),
+    "wx_rain_pct=" .. num(r.wx and r.wx.rain_pct, 0),
+    "wx_turbulence=" .. num(r.wx and r.wx.turb, 1),
+    "wx_qnh_hpa=" .. num(r.wx and r.wx.qnh_hpa, 0),
+    "wx_oat_c=" .. num(r.wx and r.wx.oat_c, 1),
     "lat_deg=" .. num(r.lat, 6),
     "lon_deg=" .. num(r.lon, 6),
     "elevation_ft=" .. elev_ft,
@@ -832,6 +944,7 @@ write_report = function(r)
     "bounce_count=" .. bounce,
     "bounce_max_vs_fpm=" .. num(r.bounce_max_vs, 0),
     "bounce_max_g=" .. num(r.bounce_max_g, 2),
+    "gear_rebound_count=" .. tostring(r.gear_rebound or 0),
     "strike_count=" .. tostring(ns),
     "strike_types=" .. stypes,
     "contact_phase=" .. (r.phase or "LANDING"),
@@ -889,8 +1002,14 @@ write_report = function(r)
       num(r.gs_kt, 0), num(r.ias_kt, 0), num(r.tas_kt, 0),
       num(r.wdir, 0), num(r.wspd_kt, 0), num(r.xw, 1), num(r.hw, 1),
       num(r.lat, 6), num(r.lon, 6), elev_ft,
-      num(r.weight_t, 2), num(r.fuel_t, 2), bounce,
-      num(r.bounce_max_vs, 0), num(r.bounce_max_g, 2), tostring(ns), stypes,
+      num(r.weight_t, 2), num(r.fuel_t, 2),
+      num(r.wx and r.wx.vis_sm, 1), num(r.wx and r.wx.ceil_ft, 0),
+      num(r.wx and r.wx.cover_pct, 0), num(r.wx and r.wx.rain_pct, 0),
+      num(r.wx and r.wx.turb, 1), num(r.wx and r.wx.qnh_hpa, 0),
+      num(r.wx and r.wx.oat_c, 1),
+      bounce,
+      num(r.bounce_max_vs, 0), num(r.bounce_max_g, 2), tostring(r.gear_rebound or 0),
+      tostring(ns), stypes,
       r.phase or "LANDING", r.acf_class or "",
       num(r.nose_delay, 1),
       hz, num((r.dt_mean or 0) * 1000, 1),
@@ -908,7 +1027,7 @@ end
 
 -- ============================= 事件日志（弹跳/擦尾等）=========================
 local EV_HEAD = "timestamp_iso,landing_timestamp_iso,event_type,event_index,phase," ..
-  "t_from_touchdown_s,vs_fpm,g,offset_m,touchdown_zone_m,agl_peak_m,air_time_s," ..
+  "t_from_touchdown_s,vs_fpm,g,offset_m,touchdown_zone_m,agl_peak_m,agl_rise_m,air_time_s," ..
   "gs_kt,pitch_deg,roll_deg,lat_deg,lon_deg,contact_force_n,contact_speed_ms," ..
   "contact_x_m,contact_y_m,contact_z_m\n"
 
@@ -942,6 +1061,7 @@ ev_block = function(ev)
     "offset_m=" .. num(ev.off, 1),
     "touchdown_zone_m=" .. num(ev.tdz, 0),
     "agl_peak_m=" .. num(ev.agl_peak, 1),
+    "agl_rise_m=" .. num(ev.agl_rise, 2),
     "air_time_s=" .. num(ev.air_time, 2),
     "gs_kt=" .. num(ev.gs, 0),
     "pitch_deg=" .. num(ev.pitch, 1),
@@ -981,7 +1101,7 @@ local function write_event(ev)
     local csv = table.concat({
       ev.iso or "", ev.parent_iso or "", ev.type or "", tostring(ev.index or ""),
       ev.phase or "", num(ev.t_since, 2), num(ev.vs, 0), num(ev.g, 2),
-      num(ev.off, 1), num(ev.tdz, 0), num(ev.agl_peak, 1), num(ev.air_time, 2),
+      num(ev.off, 1), num(ev.tdz, 0), num(ev.agl_peak, 1), num(ev.agl_rise, 2), num(ev.air_time, 2),
       num(ev.gs, 0), num(ev.pitch, 1), num(ev.roll, 1),
       num(ev.lat, 6), num(ev.lon, 6),
       num(ev.force, 0), num(ev.speed, 2),
@@ -1008,10 +1128,10 @@ local function sink_from_agl(t0)
   return (s and s * 196.85) or 0
 end
 
-local function register_bounce(parent, t_hit, air_time, agl_peak)
+local function register_bounce(parent, t_hit, air_time, agl_peak, rise, vs_in)
   local i_now = idx_back(0)
   local i_air = idx_back(1)
-  local vs = sink_from_agl(t_hit)
+  local vs = vs_in or sink_from_agl(t_hit)
   local g = math.max(bgm[i_air] or 0, bgm[i_now] or 0)
   local lat, lon = blat[i_now], blon[i_now]
   local hdg = bhdg[i_air]
@@ -1022,7 +1142,7 @@ local function register_bounce(parent, t_hit, air_time, agl_peak)
   local rec = {
     t_hit = t_hit, t_since = t_hit - parent.t_td,
     vs = vs, g = g, pitch = pit, roll = rol,
-    air_time = air_time, agl_peak = agl_peak,
+    air_time = air_time, agl_peak = agl_peak, agl_rise = rise,
     gs = dr_gs * 1.943844, lat = lat, lon = lon,
     off = rwy and rwy.off or nil,
     tdz = rwy and rwy.dist or nil,
@@ -1037,7 +1157,60 @@ local function register_bounce(parent, t_hit, air_time, agl_peak)
   parent.agl_after_peak = 0
   compute_score(parent)
   write_event(rec)
-  log(string.format("bounce #%d vs=%.0f fpm g=%.2f t=%.1fs", parent.bounce, vs, g, rec.t_since))
+  log(string.format("bounce #%d vs=%.0f fpm g=%.2f rise=%.2fm air=%.2fs t=%.1fs",
+    parent.bounce, vs, g, rise or 0, air_time, rec.t_since))
+end
+
+-- ============================= 单轮回弹（不是弹跳）==========================
+-- 整个飞机没离地（还有轮子压着），只是某一侧主起落架被抬起又落回：
+-- 这不是弹跳，也不该按"整机砸地"扣过载分，但要留一条事件，方便复盘。
+local function register_gear_rebound(parent, t_hit, gear_i, t_off)
+  parent.gear_rebound = (parent.gear_rebound or 0) + 1
+  local i_now = idx_back(0)
+  local g = math.max(bgm[i_now] or 0, bg[i_now] or 0)
+  local rec = {
+    t_hit = t_hit, t_since = t_hit - parent.t_td,
+    vs = sink_from_agl(t_hit), g = g,
+    -- 这一刻飞机已经在地面（bon=1），所以不能用 only_air 过滤，否则取不到姿态
+    pitch = win_avg(bpit, t_hit - 0.12, t_hit, false),
+    roll = win_avg(brol, t_hit - 0.12, t_hit, false),
+    air_time = t_hit - (t_off or t_hit), agl_peak = nil, agl_rise = nil,
+    gs = dr_gs * 1.943844, lat = blat[i_now], lon = blon[i_now],
+    off = parent.off, tdz = parent.dist,
+    phase = parent.phase, iso = iso_now(), parent_iso = parent.iso,
+    index = parent.gear_rebound, type = "GEAR_REBOUND",
+    x = (gear_xn and gear_xn[gear_i]) or nil,
+    parent = parent,
+  }
+  write_event(rec)
+  log(string.format("gear rebound #%d g=%.2f t=+%.2fs gear=%d unloaded=%.2fs",
+    parent.gear_rebound, g, rec.t_since, gear_i, rec.air_time))
+end
+
+local function scan_gear_rebound(t_now)
+  if not R or R.saved or R.cancelled then return end
+  if t_now < R.t_td + 0.20 or t_now > R.t_td + cfg.bounce_window then return end
+  for k = 0, 9 do
+    local f = gear_ratio[k] or 0
+    if f > 0.12 then
+      if gear_seen[k] and not gear_loaded[k] then
+        local off = gear_off_t[k]
+        if off and (t_now - off) >= 0.10 then
+          register_gear_rebound(R, t_now, k, off)
+        end
+      end
+      gear_loaded[k] = true
+      gear_seen[k] = true
+      gear_off_t[k] = nil
+    elseif f < 0.04 then
+      if gear_loaded[k] then
+        gear_loaded[k] = false
+        gear_off_t[k] = t_now
+      elseif gear_seen[k] and not gear_off_t[k] then
+        gear_off_t[k] = t_now
+      end
+    end
+  end
 end
 
 -- ============================= 结构擦碰（擦尾/翼尖/异物）====================
@@ -1152,6 +1325,8 @@ function lr_main_loop()
   -- 只滤掉单帧毛刺，不能把整个冲击都滤平（EMA 0.09 s 会把 3~5 帧的冲击削掉 6~7 成）。
   g_win[1], g_win[2], g_win[3] = g_win[2], g_win[3], dr_gf
   g_filt = median3(g_win, g_sort)
+  agl_win[1], agl_win[2], agl_win[3] = agl_win[2], agl_win[3], dr_agl
+  agl_filt = median3(agl_win, agl_sort)
   bt[i]   = t_now
   bagl[i] = dr_agl
   bvs[i]  = dr_vs
@@ -1170,6 +1345,39 @@ function lr_main_loop()
   bon[i]  = (dr_ong ~= 0) and 1 or 0
 
   local ong = bon[i] == 1
+  local wheel_off = nil
+  local gear_ok = false
+
+  -- 物理离地判据：把每个机轮的法向载荷加起来，除以当前全重。
+  -- 压在地上时接近 1.0；真离地时掉到 0。起落架压缩/回弹只是载荷变化，不会归零，
+  -- 所以这一条能直接把"减震支柱伸缩"和"弹跳"分开，不依赖任何 AGL 算法。
+  if gear_vfrc then
+    local w_need = (dr_wt or 0) * 9.80665            -- kg -> N
+    if w_need > 500 then                             -- 重量还没加载好就不用
+      local wsum = 0
+      for k = 0, 9 do
+        local f = gear_vfrc[k] or 0
+        gear_ratio[k] = f / w_need
+        wsum = wsum + f
+      end
+      wheel_ratio = wsum / w_need
+      if wheel_ratio > wheel_peak then wheel_peak = wheel_ratio end
+      if wheel_peak >= 0.5 then                      -- 见过"轮子确实撑着飞机"，才信这套数据
+        wheel_off = wheel_ratio < cfg.wheel_load_off
+        gear_ok = true
+      end
+    end
+  end
+
+  if wheel_off ~= nil then
+    if wheel_off then
+      if not wheel_off_since then wheel_off_since = t_now end
+      if t_now - wheel_off_since >= cfg.wheel_off_min then ong = false end
+    else
+      wheel_off_since = nil
+      ong = true         -- 机轮上有载荷 = 还在地面：on_ground 标志掉一下不算离地
+    end
+  end
 
   -- local_vy 符号校准：各版本对 local 坐标 y 轴描述不一致，用 AGL 回归斜率现场判定，
   -- 只要飞机真的在升降（|斜率| > 0.15 m/s）就更新约定，落地前一定已经收敛。
@@ -1180,14 +1388,27 @@ function lr_main_loop()
     end
   end
 
-  -- 离地期间记录空中时长与最大 AGL，用来区分弹跳 / 复飞 / 真正的新一次落地
+  -- 离地期间记录空中时长与最大 AGL，用来区分弹跳 / 复飞 / 真正的新一次落地。
+  -- y_agl 是机身参考点的离地高：738 正常滑跑时就约 0.6 m，绝不能用绝对 AGL 当"抬高"。
+  -- 所以离地瞬间把当时的 AGL 记成基准（air_base），抬升量一律相对这个基准算。
   if not ong then
     if air_since == nil then
       air_since = t_now
-      air_peak = 0.0
+      air_peak = agl_filt
+      air_base = (R and R.agl_td) or agl_filt
+      air_phys = (wheel_off == true)      -- 机轮载荷归零过：这次离地是物理确认的
     end
-    if dr_agl > air_peak then air_peak = dr_agl end
+    if agl_filt > air_peak then air_peak = agl_filt end
   end
+
+  -- 接地后的正常滚动姿态基准：只在地面帧上慢跟踪（约 1 s 时间常数），
+  -- 这样起落架压缩/回弹引起的姿态高度变化会被吸收掉，只有真正离开地面才会拉开差。
+  if R and R.agl_td and ong and t_now <= R.t_td + cfg.bounce_window then
+    R.agl_td = R.agl_td + 0.02 * (agl_filt - R.agl_td)
+  end
+
+  -- 单侧主起落架被抬起又落回（整体没离地）：记 GEAR_REBOUND 事件，不算弹跳、不扣过载分
+  if gear_ok and ong then scan_gear_rebound(t_now) end
 
   -- 接地判定：离地后再次接地就出报告（不再判断起飞/油门/刹车构型）
   if ong and (not on_prev) and air_since then
@@ -1197,9 +1418,19 @@ function lr_main_loop()
 
     if R and (t_hit - R.t_td) <= cfg.bounce_window
         and air_time <= cfg.bounce_airtime and agl_peak <= cfg.bounce_agl then
-      -- 同一次着陆内的再次接地 = 弹跳，单独记一条事件
-      if air_time >= cfg.bounce_airmin and agl_peak >= cfg.bounce_agl_min then
-        register_bounce(R, t_hit, air_time, agl_peak)
+      -- 同一次着陆内的再次接地：先用"抬升量 + 下降率"判断是真弹跳还是起落架回弹
+      local rise = air_peak - (air_base or air_peak)
+      local vs_hit = sink_from_agl(t_hit)
+      local hit_down = (vs_hit <= -cfg.bounce_vs) or (rise >= 0.45)
+      -- 有载荷证据时以物理为准：机轮真的卸载过 ≥0.30 s 就是弹跳（轮子确实离过地）；
+      -- 没这套数据（或机模不提供）才退回"抬升 + 下降率"这套算法判据。
+      if air_time >= cfg.bounce_airmin
+          and ((air_phys) or (rise >= cfg.bounce_rise and hit_down)) then
+        register_bounce(R, t_hit, air_time, agl_peak, rise, vs_hit)
+      else
+        -- 不是弹跳，但要留证据：下一轮可以直接从 FlyWithLua_Debug.txt 里核对
+        log(string.format("bounce? ignored rise=%.2fm air=%.2fs vs=%.0f fpm load=%.2f base=%.2f peak=%.2f",
+          rise, air_time, vs_hit, wheel_ratio or -1, air_base or -1, air_peak))
       end                       -- 更短/更低的只是起落架减震伸缩，不算弹跳
       cooldown = t_now + 1.0
     elseif air_time >= cfg.touch_min_airtime and t_now > cooldown then
@@ -1216,6 +1447,10 @@ function lr_main_loop()
   if R then
     if t_now <= R.t_td + 1.2 and g_filt and g_filt > R.g_peak then
       R.g_peak = g_filt
+    end
+    -- 评分只认接地冲击（前 0.5 s）：0.5 s 之后单侧主轮抬起再落回是另一回事
+    if t_now <= R.t_td + cfg.g_score_window and g_filt and g_filt > (R.g_imp or 0) then
+      R.g_imp = g_filt
     end
     -- 峰值 G 跟踪结束后重算评分：初次打分时只看到接地前两帧，会系统性少扣过载分
     if (not R.scored_final) and t_now >= R.t_td + 1.2 then
@@ -1253,6 +1488,8 @@ function lr_main_loop()
   if ong then
     air_since = nil
     air_peak = 0
+    air_base = nil
+    air_phys = false
   end
   on_prev = ong
 end

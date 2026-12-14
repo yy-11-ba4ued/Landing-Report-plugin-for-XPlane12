@@ -2,6 +2,49 @@
 
 Versions before 1.4 were private iterations and are summarized, not itemized.
 
+## 1.11 — 2026-12-15
+
+- **Weather and sim clock in every record.** Visibility, ceiling (AGL), cloud cover, rain,
+  turbulence, QNH and OAT are sampled at touchdown, next to the existing local and Zulu sim times,
+  so a landing can be reproduced under the same conditions. Seven new `wx_*` keys, 60 in total.
+- **A single main gear lifting and settling back is no longer a bounce, nor a hard landing.**
+  When one gear unloads below 4 % of gross weight for ≥ 0.10 s while another wheel still carries the
+  aircraft, it is recorded as a `GEAR_REBOUND` event (`gear_rebound_count`, contact x = that gear's
+  station) with no bounce and no score penalty.
+- **Touchdown G scoring is limited to the impact.** The G term now uses the peak inside
+  `g_score_window` (0.5 s); `g_peak` still tracks 1.2 s for reference, so a wheel re-contact later in
+  the rollout can no longer be charged as the whole aircraft hitting the runway.
+
+## 1.10 — 2026-12-15
+
+- **Ground state now comes from the wheels themselves.** `tire_vertical_force_n_mtr` is summed over
+  every gear and divided by gross weight: ~1.0 while rolling, 0 only when the tires really leave the
+  runway. Any load on the tires forces "on ground", so a flickering `on_ground` flag can no longer
+  fake a liftoff, and oleo compression/rebound is physically incapable of producing a bounce. The
+  state only turns airborne after the ratio stays under 5 % for 0.10 s. Aircraft that do not publish
+  the load data keep the previous `onground_any` behaviour.
+- **Bounce decision prefers the physical evidence.** With load data, a re-contact inside the 35 s
+  window after 0.30–10 s of genuinely unloaded tires is a bounce even if the AGL never rose
+  noticeably; the geometric test (rise ≥ 0.25 m + real sink rate) is now only the fallback.
+- Rejected candidates log `load=` as well, so a borderline case can be diagnosed directly from
+  `FlyWithLua_Debug.txt`.
+
+## 1.9 — 2026-12-15
+
+- **Fixed false bounces caused by oleo rebound.** The old test required an absolute AGL of 0.35 m,
+  but `y_agl` is the reference-point height, which is already ~0.6 m on a 737 rolling on the
+  runway. When `on_ground` flickered, that resting height was read as "airborne" and counted as a
+  bounce — all four bounces in the log showed peak AGL 0.5–0.7 m, G below 1.0 and vertical speed
+  within ±70 fpm, i.e. no impact and no real sink.
+- **Bounce test is now relative plus physical.** The plugin tracks the normal rolling attitude
+  (slow filter over ground frames) and requires a rise of ≥ 0.25 m above it, airborne time
+  ≥ 0.30 s, and a sink rate of ≥ 100 fpm at the re-contact (or ≥ 0.45 m rise as a fallback when
+  `local_vy` is unavailable). AGL is also median-filtered over 3 frames so a single bad frame
+  cannot fake a climb. Both readings of the same data now give the same answer: a 0.6 m resting
+  height gives rise ≈ 0 and is rejected, while a genuine 0.6 m hop is still accepted.
+- Event blocks gain `agl_rise_m` (23 fields), CSV gains a column, and rejected candidates are
+  written to `FlyWithLua_Debug.txt` as `bounce? ignored rise=... air=... vs=...` for later review.
+
 ## 1.8 — 2026-12-13
 
 - **Runway diagram markings follow MH 5001 / ICAO.** The aiming point is now drawn at 400 m on

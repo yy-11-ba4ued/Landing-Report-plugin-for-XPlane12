@@ -64,6 +64,19 @@ end
 function set_gear_ong(i, v)
   MIS["sim/flightmodel2/gear/on_ground"][i] = v or 0
 end
+-- 单个机轮的载荷占比（用于"一侧主轮被抬起"的场景）
+function set_gear_one(i, ratio, weight_kg)
+  local w = (weight_kg or 62400.0) * 9.80665
+  MIS["sim/flightmodel2/gear/tire_vertical_force_n_mtr"][i] = (ratio or 0.0) * w
+end
+-- 机轮法向载荷：ratio = 全部机轮载荷之和 / 全重（1.0=完全压在地上，0=真离地）
+function set_gear_load(ratio, weight_kg)
+  local w = (weight_kg or 62400.0) * 9.80665
+  local v = ((ratio or 0.0) * w) / 2.0
+  for i = 0, 9 do MIS["sim/flightmodel2/gear/tire_vertical_force_n_mtr"][i] = 0.0 end
+  MIS["sim/flightmodel2/gear/tire_vertical_force_n_mtr"][0] = v
+  MIS["sim/flightmodel2/gear/tire_vertical_force_n_mtr"][1] = v
+end
 function do_every_frame(s) LR_FRAME = assert(loadstring(s)) end
 function do_every_draw(s)   LR_DRAW  = assert(loadstring(s)) end
 function do_on_mouse_click(s) LR_CLICK = assert(loadstring(s)) end
@@ -265,6 +278,131 @@ def run_bounce(rt):
     for _ in range(3600):          # 滑跑 60 s，超过 55 s 倒计时让弹窗自动落盘
         tick(dr_agl=0.4, dr_el=alt_m, dr_vs=0, dr_lvy=0.0, dr_gf=1.0, dr_ong=1, dr_onga=1, dr_gs=60.0)
     print("bounce scenario done")
+
+
+def run_gear_flicker(rt):
+    """737 场景：y_agl 静止滑跑时就约 0.6 m（机身参考点离地高）。
+    落地后 on_ground 掉 0.72 s、AGL 一直在 0.6 m 上下、垂直速度≈0 ——
+    这是减震支柱回弹，不是弹跳，不能计数、也不能另开一条报告。"""
+    g = rt.globals()
+    tick, _ = _ticker(g)
+    lat_td, lon_td, alt_m, hdg, brg = _base_pos()
+
+    for _ in range(240):
+        tick(dr_agl=300.0, dr_el=alt_m + 300.0, dr_ong=0, dr_onga=0, dr_vs=-600, dr_lvy=0.0,
+             dr_lat=lat_td, dr_lon=lon_td, dr_hdg=hdg, dr_gs=70, dr_ias=130, dr_tas=67,
+             dr_wt=62400.0, dr_fuel=5200.0, dr_wdir=320.0, dr_wspd=4.1,
+             dr_pit=3.0, dr_rol=0.0, dr_prad=0.0, dr_gf=1.0)
+
+    agl = 55.0
+    while agl > 1.0:
+        agl -= 3.0 / 60.0
+        tick(dr_agl=max(agl, 1.0), dr_el=alt_m + max(agl, 0.0), dr_vs=-591, dr_lvy=-3.0,
+             dr_gs=68.0, dr_tas=67.0, dr_wt=62400.0, dr_fuel=5200.0, dr_wdir=320.0, dr_wspd=4.1,
+             dr_hdg=hdg, dr_ias=130, dr_pit=4.2, dr_rol=0.6, dr_prad=-1.2, dr_gf=1.05,
+             dr_ong=0, dr_onga=0)
+    # 接地：738 的 y_agl 基准就是 0.6 m
+    tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=-591, dr_lvy=0.0, dr_gf=1.28, dr_ong=1, dr_onga=0)
+    for _ in range(36):
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.10, dr_ong=1, dr_onga=0,
+             dr_gs=66.0)
+    # 起落架回弹：on_ground 掉 0.72 s，AGL 只在 0.58~0.66 抖，垂直速度≈0，
+    # 但机轮载荷一直顶着全重（轮子根本没离地）
+    g.set_gear_load(1.0)
+    for k in range(43):
+        j = 0.0 if k % 2 else 0.04
+        tick(dr_agl=0.60 + j, dr_el=alt_m + 0.6 + j, dr_ong=0, dr_onga=0,
+             dr_vs=0, dr_lvy=0.0, dr_pit=4.0, dr_gf=1.02, dr_gs=66.0)
+    tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.02, dr_ong=1, dr_onga=1,
+         dr_gs=66.0)
+    for _ in range(3600):
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.0, dr_ong=1, dr_onga=1,
+             dr_gs=60.0)
+    print("gear flicker scenario done")
+
+
+def run_gear_unload(rt):
+    """物理判据：机轮载荷真的归零 0.5 s（轮子离地），但 AGL 只抬高 0.1 m、垂直速度很小。
+    这种"算不出高度但轮子确实离地"的跳起必须算弹跳，不能被抬升阈值漏掉。"""
+    g = rt.globals()
+    tick, _ = _ticker(g)
+    lat_td, lon_td, alt_m, hdg, brg = _base_pos()
+
+    for _ in range(240):
+        tick(dr_agl=300.0, dr_el=alt_m + 300.0, dr_ong=0, dr_onga=0, dr_vs=-600, dr_lvy=0.0,
+             dr_lat=lat_td, dr_lon=lon_td, dr_hdg=hdg, dr_gs=70, dr_ias=130, dr_tas=67,
+             dr_wt=62400.0, dr_fuel=5200.0, dr_wdir=320.0, dr_wspd=4.1,
+             dr_pit=3.0, dr_rol=0.0, dr_prad=0.0, dr_gf=1.0)
+
+    agl = 55.0
+    while agl > 1.0:
+        agl -= 3.0 / 60.0
+        tick(dr_agl=max(agl, 1.0), dr_el=alt_m + max(agl, 0.0), dr_vs=-591, dr_lvy=-3.0,
+             dr_gs=68.0, dr_tas=67.0, dr_wt=62400.0, dr_fuel=5200.0, dr_wdir=320.0, dr_wspd=4.1,
+             dr_hdg=hdg, dr_ias=130, dr_pit=4.2, dr_rol=0.6, dr_prad=-1.2, dr_gf=1.05,
+             dr_ong=0, dr_onga=0)
+
+    g.set_gear_load(1.0)
+    tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=-591, dr_lvy=0.0, dr_gf=1.28, dr_ong=1, dr_onga=0)
+    for _ in range(36):
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.10, dr_ong=1, dr_onga=0,
+             dr_gs=66.0)
+
+    # 轮子真的离地 0.5 s：载荷归零，AGL 只多 0.1 m
+    g.set_gear_load(0.0)
+    for k in range(30):
+        tick(dr_agl=0.6 + (0.1 if k in (12, 13, 14) else 0.02), dr_el=alt_m + 0.7,
+             dr_ong=0, dr_onga=0, dr_vs=-20, dr_lvy=-0.1, dr_pit=4.0, dr_gf=1.05, dr_gs=66.0)
+    g.set_gear_load(1.0)
+    tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=-20, dr_lvy=0.0, dr_gf=1.20, dr_ong=1, dr_onga=1,
+         dr_gs=66.0)
+    for _ in range(3600):
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.0, dr_ong=1, dr_onga=1,
+             dr_gs=60.0)
+    print("gear unload scenario done")
+
+
+def run_gear_rebound(rt):
+    """右侧主起落架单独被抬起再落回，左主轮一直压着：整体没离地 →
+    记 GEAR_REBOUND 事件、不算弹跳，且那一下 1.5 G 不能当"整机砸地"扣过载分。"""
+    g = rt.globals()
+    tick, _ = _ticker(g)
+    lat_td, lon_td, alt_m, hdg, brg = _base_pos()
+
+    for _ in range(240):
+        tick(dr_agl=300.0, dr_el=alt_m + 300.0, dr_ong=0, dr_onga=0, dr_vs=-600, dr_lvy=0.0,
+             dr_lat=lat_td, dr_lon=lon_td, dr_hdg=hdg, dr_gs=70, dr_ias=130, dr_tas=67,
+             dr_wt=62400.0, dr_fuel=5200.0, dr_wdir=199.0, dr_wspd=4.6,
+             dr_pit=3.0, dr_rol=0.0, dr_prad=0.0, dr_gf=1.0)
+
+    agl = 55.0
+    while agl > 1.0:
+        agl -= 3.0 / 60.0
+        tick(dr_agl=max(agl, 1.0), dr_el=alt_m + max(agl, 0.0), dr_vs=-591, dr_lvy=-3.0,
+             dr_gs=68.0, dr_tas=67.0, dr_wt=62400.0, dr_fuel=5200.0, dr_wdir=199.0, dr_wspd=4.6,
+             dr_hdg=hdg, dr_ias=130, dr_pit=4.2, dr_rol=0.6, dr_prad=-1.2, dr_gf=1.05,
+             dr_ong=0, dr_onga=0)
+
+    g.set_gear_load(1.0)
+    tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=-591, dr_lvy=0.0, dr_gf=1.12, dr_ong=1, dr_onga=0)
+    for _ in range(30):                       # 接地后 0.5 s 稳定（两轮各半）
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.10, dr_ong=1, dr_onga=0,
+             dr_gs=66.0)
+
+    # 右主轮（index 0）抬起 0.3 s，左主轮仍压着 —— 整机没离地
+    g.set_gear_one(0, 0.0)
+    for _ in range(18):
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.02, dr_ong=1, dr_onga=0,
+             dr_gs=66.0)
+    # 落回：这一下真有冲击（1.5 G），但它只是单轮再接地
+    g.set_gear_one(0, 0.5)
+    for k in range(3):
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.50, dr_ong=1, dr_onga=1,
+             dr_gs=66.0)
+    for _ in range(3600):
+        tick(dr_agl=0.6, dr_el=alt_m + 0.6, dr_vs=0, dr_lvy=0.0, dr_gf=1.0, dr_ong=1, dr_onga=1,
+             dr_gs=60.0)
+    print("gear rebound scenario done")
 
 
 def run_takeoff(rt):
@@ -511,6 +649,56 @@ def main():
     print("\n".join(lines_h))
     assert "nearest_airport=ZSNJ" in txt_h, "跑道外也要给出最近机场"
     print("scenario H ok")
+
+    print("scenario J (起落架回弹 / on_ground 抖动不算弹跳) ...")
+    work_j = fresh_dir("J")
+    rt_j = new_runtime()
+    run_gear_flicker(rt_j)
+    txt_j = io.open(os.path.join(work_j, "Output", "LandingReport.txt"),
+                    "r", encoding="utf-8").read() if os.path.exists(
+        os.path.join(work_j, "Output", "LandingReport.txt")) else ""
+    print([ln for ln in txt_j.splitlines()
+           if ln.startswith(("bounce_count=", "score=", "grade="))])
+    ev_j = os.path.join(work_j, "Output", "LandingReport_events.csv")
+    assert txt_j.count("record begin") == 1, "回弹不应另开一条着陆报告"
+    assert "bounce_count=0" in txt_j, "起落架回弹不该算弹跳"
+    assert not os.path.exists(ev_j), "回弹不该产生 BOUNCE 事件"
+    print("scenario J ok")
+
+    print("scenario K (机轮载荷归零 = 真弹跳，即使 AGL 只抬 0.1 m) ...")
+    work_k = fresh_dir("K")
+    rt_k = new_runtime()
+    run_gear_unload(rt_k)
+    txt_k = io.open(os.path.join(work_k, "Output", "LandingReport.txt"),
+                    "r", encoding="utf-8").read() if os.path.exists(
+        os.path.join(work_k, "Output", "LandingReport.txt")) else ""
+    print([ln for ln in txt_k.splitlines() if ln.startswith("bounce")])
+    assert txt_k.count("record begin") == 1, "弹跳不应另开一次落地"
+    assert "bounce_count=1" in txt_k, "机轮真的离地就必须算弹跳"
+    print("scenario K ok")
+
+    print("scenario L (单侧主轮抬起再落回 = GEAR_REBOUND，不算弹跳也不扣过载分) ...")
+    work_l = fresh_dir("L")
+    rt_l = new_runtime()
+    run_gear_rebound(rt_l)
+    txt_l = io.open(os.path.join(work_l, "Output", "LandingReport.txt"),
+                    "r", encoding="utf-8").read() if os.path.exists(
+        os.path.join(work_l, "Output", "LandingReport.txt")) else ""
+    print([ln for ln in txt_l.splitlines()
+           if ln.startswith(("bounce_count=", "gear_rebound_count=", "g_peak=",
+                             "score_pen_g=", "score="))])
+    ev_l = os.path.join(work_l, "Output", "LandingReport_events.csv")
+    txt_ev_l = io.open(ev_l, "r", encoding="utf-8").read() if os.path.exists(ev_l) else ""
+    print("--- rebound events ---")
+    print(txt_ev_l)
+    assert txt_l.count("record begin") == 1, "单轮回弹不应另开一次落地"
+    assert "bounce_count=0" in txt_l, "整体没离地就不能算弹跳"
+    assert "gear_rebound_count=1" in txt_l, "应识别 1 次单轮回弹"
+    assert "GEAR_REBOUND" in txt_ev_l, "回弹应写进事件表"
+    mg = re.search(r"score_pen_g=([\d.]+)", txt_l)
+    print("score_pen_g =", mg.group(1) if mg else "?")
+    assert mg and float(mg.group(1)) <= 1.0, "单轮再接地的 1.5 G 不该当整机砸地扣分"
+    print("scenario L ok")
 
     print("scenario I (C172 带油门 52kt 落地) ...")
     work_i = fresh_dir("I")

@@ -1,4 +1,4 @@
-# LandingReport log field dictionary (v1.7)
+# LandingReport log field dictionary (v1.11)
 #
 # One field per line in Output/LandingReport.txt: name, unit, meaning,
 # and how to read an empty value. Keep this file in sync with the script.
@@ -21,7 +21,7 @@ v1.5 起插件只写一份日志：
   2) Output/LandingReport.csv 与 LandingReport_events.csv：
      v1.5 默认**不再生成**（cfg.save_csv = false）。这两个文件是机器分析用的，
      需要时把脚本顶部 cfg.save_csv 改成 true 即可恢复（列序与 TXT 键序一致，
-     共 52 列；事件表 22 列）。已有旧 CSV 可以放心删掉，插件不会再碰它们，
+     共 60 列；事件表 23 列）。已有旧 CSV 可以放心删掉，插件不会再碰它们，
      也不会再改名归档。
 
 写盘时机（两种情况都会写，且每条只写一次）：
@@ -107,10 +107,20 @@ elevation_ft             接地点标高（ft）
 weight_t                 接地时总重（吨）
 fuel_t                   接地时总燃油（吨）
 
+--- 天气（v1.11：接地瞬间的快照，用来复现当时的条件）---
+wx_visibility_sm         能见度（法定英里；来自 sim/weather/aircraft/visibility_reported_sm）
+wx_ceiling_ft            云底高（ft，AGL = 云底 MSL − 接地点标高；无云时为空）
+wx_cloud_cover_pct       云量（%，三层取最大覆盖；晴空时为空）
+wx_rain_pct              降雨（%，sim/weather/region/rain_percent）
+wx_turbulence            颠簸等级（0~10，13 层取最大值）
+wx_qnh_hpa               QNH（hPa，由 qnh_pas 换算）
+wx_oat_c                 外界温度（°C）
+
 --- 弹跳与擦碰汇总 ---
 bounce_count             本次着陆内的弹跳次数（首次接地之后的再次接地，判据见第五节）
 bounce_max_vs_fpm        所有弹跳里最重那次的下降率（fpm，正数表示下沉幅度）
 bounce_max_g             所有弹跳里最重那次的过载
+gear_rebound_count       单侧起落架被抬起又落回的次数（不是弹跳，见第五节）
 strike_count             本次着陆记录到的结构擦碰次数（擦尾/翼尖/结构）
 strike_types             擦碰类型，多个用 | 分隔：TAIL_STRIKE / WINGTIP_STRIKE /
                          STRUCTURAL_CONTACT
@@ -126,7 +136,7 @@ sample_hz                实测采样率（Hz），由平均帧间隔换算
 sample_interval_ms       实测平均帧间隔（ms）
 aircraft_icao            机模 ICAO（PLANE_ICAO，如 B738 / C172）
 aircraft_tail            机模尾号（PLANE_TAILNUMBER）
-plugin_version           写这条记录的插件版本（v1.7 = "1.7"）
+plugin_version           写这条记录的插件版本（v1.11 = "1.11"）
 
 --- 评分（v1.5：1 位小数 + 扣分明细）---
 score                    总分，0.0~100.0，1 位小数；100 - 各扣分之和（见第六节）
@@ -147,10 +157,11 @@ grade                    评级文字：SMOOTH LANDING / GOOD LANDING / ACCEPTAB
   score_pen_total 之外的 52 列 + score 的旧口径。需要 CSV 时打开 cfg.save_csv。）
 
 ================================================================================
-四、事件块字段（22 条）
+四、事件块字段（23 条）
 ================================================================================
 
-event_type               BOUNCE（弹跳）/ TAIL_STRIKE（擦尾）/ WINGTIP_STRIKE（翼尖擦地）
+event_type               BOUNCE（弹跳）/ GEAR_REBOUND（单侧起落架抬起又落回，整体没离地）
+                         / TAIL_STRIKE（擦尾）/ WINGTIP_STRIKE（翼尖擦地）
                          / STRUCTURAL_CONTACT（机身/结构擦碰）。旧日志可能还有
                          TAKEOFF_CONTACT（v1.3 遗留）
 event_index              同一类事件在本次着陆里的序号（从 1 起）
@@ -158,38 +169,67 @@ phase                    LANDING = 有对应主记录；NO_REPORT = 没有主记
                          独立触地）
 t_from_touchdown_s       相对本次首次接地的秒数（弹跳=再次接地时刻，擦碰=接触时刻）
 vs_fpm                   该次接地的下降率（弹跳同主记录口径：local_vy 接地前 0.08 s 均值，符号为负）
-g                        该次接地的过载
+g                        该次接地的过载（GEAR_REBOUND 是该轮落回时的瞬时/滤波较大者）
 offset_m                 该次接地距中线的横向偏移（米；无跑道则空）
 touchdown_zone_m         该次接地距入口的纵向距离（米；无跑道则空）
-agl_peak_m               弹跳期间的最大离地高度（米），用于区分弹跳与复飞
-air_time_s               弹跳的空中时间（秒）
+agl_peak_m               弹跳期间的最大离地高度（米，绝对值，用于区分弹跳与复飞）
+agl_rise_m               相对"接地后正常滚动姿态"的抬升量（米）——判弹跳用的是这个值，
+                         不是 agl_peak_m。738 滑跑时 y_agl 本身就约 0.6 m，绝对值不可比
+air_time_s               弹跳的空中时间（秒）；GEAR_REBOUND 时为该轮卸载的时长
 gs_kt                    该次接地的地速（kt）
 pitch_deg                该次接地的俯仰（度）
 roll_deg                 该次接地的滚转（度）
 lat_deg / lon_deg        该次接地的位置（度，6 位小数）
 contact_force_n          擦碰接触点的法向力（N，仅擦碰事件）
 contact_speed_ms         擦碰接触点的相对速度（m/s，仅擦碰事件）
-contact_x_m              接触点机体坐标：横向（m，右正）
+contact_x_m              接触点机体坐标：横向（m，右正）；GEAR_REBOUND 时是该轮的
+                         acf_gear_xnodef，可直接看出是哪一侧
 contact_y_m              接触点机体坐标：垂向（m，上正）
 contact_z_m              接触点机体坐标：纵向（m，前正）
 
 ================================================================================
-五、弹跳与擦碰的判据（v1.6）
+五、弹跳、单轮回弹与擦碰的判据（v1.11）
 ================================================================================
 
-弹跳（五条同时满足才计数）：
+离地判定（第一层，物理）：
+  把 sim/flightmodel2/gear/tire_vertical_force_n_mtr[0..9] 全部加起来，除以
+  sim/flightmodel/weight/m_total×g，得到 wheel_load（0 = 彻底离地，≈1 = 全重压在轮子上）。
+  wheel_load < cfg.wheel_load_off（0.05）且连续保持 cfg.wheel_off_min（0.10 s）才算离地；
+  反过来说，只要轮子上还有载荷，就强制认为在地面，on_ground 布尔量抖动一律不认。
+  数据有效性用"历史最大 wheel_load ≥ 0.5"确认，避免机模不提供该量时死锁在"永远离地"。
+  这套数据不可用时退回 sim/flightmodel/failures/onground_any。
+
+弹跳（第一层，物理）：同一次着陆窗口内再次接地，且本次空中是载荷判出来的
+  （air_phys）→ 直接计弹跳，只保留 35 s 窗口、0.30–10 s 空中时间、≤ 8 m 离地峰值。
+  轮子确实离过地，高度算不出来也照样算弹跳。
+
+弹跳（第二层，算法兜底，无载荷数据时）：
   1) 首次接地后 35 s 内（cfg.bounce_window）——这么短时间不可能发生第二次着陆；
   2) 空中时间 ≤ 10.0 s（cfg.bounce_airtime）；
   3) 离地峰值 ≤ 8.0 m（cfg.bounce_agl）；
-  4) 离地峰值 ≥ 0.35 m（cfg.bounce_agl_min），低于此值当作减震支柱伸缩/轮子抖动；
-  5) 空中时间 ≥ 0.30 s（cfg.bounce_airmin），更短不计数。
-任何一条不满足 = 新的一次落地（复飞后再落也算新落地，会出新的主记录）。
+  4) 空中时间 ≥ 0.30 s（cfg.bounce_airmin），更短不计数；
+  5) 抬升量 ≥ 0.25 m（cfg.bounce_rise）：air_peak 减去"接地后正常滚动姿态"的 AGL 基准，
+     而不是绝对 AGL。y_agl 是机身参考点的离地高，738 滑跑时就约 0.6 m，绝对阈值
+     永远拦不住 on_ground 抖动；基准只在地面帧上慢跟踪（α=0.02，τ≈1 s），所以减震
+     支柱压缩/回弹带来的姿态高度变化会被吸收掉；
+  6) 再次接地时下降率 ≥ 100 fpm（cfg.bounce_vs），或抬升量 ≥ 0.45 m 兜底
+     （local_vy 不可用时退回高度回归，不能因此漏掉真弹跳）。
+被筛掉、但仍在窗口内的再次接地只写一条 FlyWithLua 调试日志
+（"bounce? ignored rise=... air=... vs=... fpm load=... base=... peak=..."），
+不计数、不另开报告。
 
 新报告（防滑行抖动）：
-  onground_any 上升沿 + 本次离地 ≥ 0.4 s（cfg.touch_min_airtime）。
+  离地（上面第一层）上升沿 + 本次离地 ≥ 0.4 s（cfg.touch_min_airtime）。
   v1.4 起不再看油门/刹车/自动刹车位/加速度——那些构型条件在带油门落地、
   C172 慢速接地、长时间大油门巡航后落地时都会误杀正常落地（ZSPD 那次漏报
   就是这么来的）。
+
+单轮再接地（GEAR_REBOUND，v1.11）：
+  整体没离地（还有轮子压着），只是某一侧主起落架的载荷掉到 0（<4%）后又回到
+  正常（>12%），且卸载持续 ≥ 0.10 s、发生在首次接地后 0.20 s ~ 窗口内。
+  记一条事件、gear_rebound_count +1，不算弹跳、不扣分（§六 的过载项只用接地后
+  0.5 s 内的峰值，见 cfg.g_score_window，所以这一个轮子的冲击不会被当成整机砸地）。
+  触发条件依赖第五节的机轮载荷数据；机模不提供时这条事件不会产生。
 
 擦碰（misc contact）：
   上升沿 + 接触力 > 100 N + 相对速度 > 0.8 m/s + 非水面 + 同类冷却 2 s；
@@ -279,9 +319,23 @@ v1.8  跑道示意图标志位置按 MH5001/ICAO 分档重排：瞄准点 2400 m
       （原来固定把大白块画在 300 m，3.6 km 跑道上真实大白块在 400 m，落点看着像"偏后"。）
       接地点位置不变：用 X-Plane 的 latitude/longitude（飞机参考点，约等于重心，
       主轮在其后约 1~1.5 m，示意图上不到 1 px），不是摄像头或驾驶舱。
+v1.9  弹跳判据改为"相对基准抬升 + 真实下降率"，修掉把起落架回弹记成弹跳的问题：
+      原来用绝对 AGL ≥ 0.35 m 判离地，但 y_agl 是机身参考点离地高，738 正常滑跑
+      就约 0.6 m，on_ground 一抖就误判。现在记录接地后的滚动姿态基准（地面帧上
+      α=0.02 慢跟踪），抬升 = 峰值 AGL − 基准，要求 ≥ 0.25 m；同时要求再次接地的
+      下降率 ≥ 100 fpm（local_vy 不可用时以抬升 ≥ 0.45 m 兜底）。AGL 也过 3 点中值，
+      防止单帧跳变伪造高度。事件块新增 agl_rise_m，被筛掉的候选写调试日志。
+v1.10 离地判定改用机轮法向载荷（sim/flightmodel2/gear/tire_vertical_force_n_mtr 之和 /
+      全重），不再靠 on_ground 布尔量：轮子上还有载荷就强制按在地面。弹跳在有载荷数据时
+      以物理证据为准（轮子真卸载过 ≥ 0.30 s 即计数，不强求 AGL 抬高多少），无数据时才用
+      v1.9 的抬升 + 下降率兜底。调试日志新增 load= 字段。
+v1.11 记录接地瞬间的天气（wx_* 七项），配合 sim_local_time / sim_zulu_time 可以把一次
+      着陆完整复现。新增 GEAR_REBOUND 事件与 gear_rebound_count：单侧主起落架被抬起
+      又落回（整体没离地）不再混进"弹跳"，也不再按整机砸地扣过载分——过载评分只看
+      接地后 0.5 s（cfg.g_score_window），g_peak 仍按 1.2 s 记录供参考。
 
 ================================================================================
-八、典型记录（v1.5 示例；字段结构 v1.7 未变，数值口径见第七节）
+八、典型记录（v1.5 示例；字段结构见第四节，v1.9 起事件块多 agl_rise_m）
 ================================================================================
 
 # ==== LandingReport v1.5 record begin ====
